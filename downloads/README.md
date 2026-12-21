@@ -1,11 +1,9 @@
 # Downloads
 
-Prebuilt `RevolutionIdleHelper.dll`. There are two builds, and you need the one that matches your copy of the game:
+`RevolutionIdleHelper.dll` is the prebuilt mod for Revolution Idle. The game is an IL2CPP build.
 
 1. Install [MelonLoader](https://github.com/LavaGang/MelonLoader) 0.6 or newer and start the game once.
-2. Open the game folder. Steam > Revolution Idle > Manage > Browse local files.
-   - If `MelonLoader\Il2CppAssemblies` exists, use **IL2CPP/RevolutionIdleHelper.dll**.
-   - Otherwise use **Mono/RevolutionIdleHelper.dll**.
-3. Copy that DLL into the game's `Mods` folder and start the game. Press **F8** to show the panel.
+2. Copy `RevolutionIdleHelper.dll` into the game's `Mods` folder. To find the game folder: Steam > Revolution Idle > Manage > Browse local files.
+3. Start the game and press **F8** to show the panel.
 
-These DLLs are built from this repository's source code.
+This DLL is built from this repository's source code.

@@ -54,6 +54,7 @@ namespace RevolutionIdleHelper
             public string[] MustContainAny = new string[0]; // at least one required in the method name
             public string[] Prefer = new string[0];         // bonus score when present in the method name
             public string[] TypeHints = new string[0];      // bonus score when present in the type name
+            public bool SkipUiTypes;                        // ignore methods on UI/Text/Panel classes
         }
 
         private static readonly string[] BadPrefixes = { "get_", "set_", "add_", "remove_", "Can", "Is", "Has", "Get", "Update", "Refresh", "Show", "Hide", "Display", "Draw", "Calc", "Calculate", "Check", "Should", "Set", "Load", "Save", "Format", "Animate", "Play" };
@@ -84,6 +85,7 @@ namespace RevolutionIdleHelper
             var best = methods
                 .Where(m => !BadPrefixes.Any(p => m.Name.StartsWith(p, StringComparison.Ordinal)))
                 .Where(m => Contains(m.DeclaringType.Name + "." + m.Name, s.MustContainAll))
+                .Where(m => !s.SkipUiTypes || !UiTypeWords.Any(w => m.DeclaringType.Name.IndexOf(w, StringComparison.Ordinal) >= 0))
                 .Where(m => s.MustContainAny.Length == 0 || s.MustContainAny.Any(k => m.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0))
                 .Where(m => m.GetParameters().Count(p => !p.IsOptional) <= 2)
                 .OrderByDescending(m => Score(m, s))
@@ -326,8 +328,10 @@ namespace RevolutionIdleHelper
                                                           "Lifetime", "Cost", "Price", "Required", "Req", "Bonus", "Button", "Color", "Format", "Prev", "Last", "Old", "Boost", "Upgrade" };
         private static readonly string[] UiTypeWords = { "UI", "Text", "View", "Display", "Popup", "Tooltip", "Panel", "Button", "Window", "Label" };
 
-        /// <summary>Multiplies the first live game value matching the names (e.g. "score") by factor.</summary>
-        public static string MultiplyResource(string overrideSpec, string keyword, string[] exactNames, string[] typeHints, double factor)
+        public enum Op { Multiply, Add }
+
+        /// <summary>Game fields/properties that look like they hold a resource (e.g. "souls"), best first, each with a live object.</summary>
+        private static IEnumerable<(MemberInfo member, object inst)> LiveResources(string overrideSpec, string keyword, string[] exactNames, string[] typeHints, Op op)
         {
             IEnumerable<MemberInfo> candidates;
             if (!string.IsNullOrEmpty(overrideSpec))
@@ -341,7 +345,7 @@ namespace RevolutionIdleHelper
             {
                 var all = GameTypes.Where(t => !UiTypeWords.Any(w => t.Name.IndexOf(w, StringComparison.Ordinal) >= 0))
                                    .SelectMany(SafeMembers)
-                                   .Where(m => CanMultiply(MemberType(m)) && IsWritable(m))
+                                   .Where(m => IsWritable(m) && CanApply(MemberType(m), op))
                                    .ToList();
                 int TypeScore(MemberInfo m) => -typeHints.Count(h => m.DeclaringType.Name.IndexOf(h, StringComparison.OrdinalIgnoreCase) >= 0);
                 var exact = all.Where(m => exactNames.Any(n => Strip(m.Name).Equals(n, StringComparison.OrdinalIgnoreCase)))
@@ -358,12 +362,35 @@ namespace RevolutionIdleHelper
                 bool isStatic = m is FieldInfo f ? f.IsStatic : (((PropertyInfo)m).GetGetMethod(true)?.IsStatic ?? false);
                 object inst = null;
                 if (!isStatic) { inst = FindInstance(m.DeclaringType); if (inst == null) continue; }
+                object v;
+                try { v = GetValue(m, inst); } catch { continue; }
+                if (v == null) continue;
+                yield return (m, inst);
+            }
+        }
 
-                var type = MemberType(m);
+        /// <summary>Multiplies or adds to the first live game value matching the names. Returns "Member: before -> after", or null.</summary>
+        public static string ModifyResource(string overrideSpec, string keyword, string[] exactNames, string[] typeHints, Op op, double amount)
+        {
+            foreach (var (m, inst) in LiveResources(overrideSpec, keyword, exactNames, typeHints, op))
+            {
                 var before = GetValue(m, inst);
-                if (before == null || !TryMultiply(before, type, factor, out var after)) continue;
+                if (!TryApply(before, MemberType(m), op, amount, out var after)) continue;
                 SetValue(m, inst, after);
-                return $"{Describe(m)}: {before} -> {after}";
+                return $"{Describe(m)}: {before} -> {GetValue(m, inst)}";
+            }
+            return null;
+        }
+
+        public static string MultiplyResource(string overrideSpec, string keyword, string[] exactNames, string[] typeHints, double factor) =>
+            ModifyResource(overrideSpec, keyword, exactNames, typeHints, Op.Multiply, factor);
+
+        /// <summary>Current value (as text) of the resource ModifyResource would change, or null if none is found.</summary>
+        public static string ReadResource(string overrideSpec, string keyword, string[] exactNames, string[] typeHints, Op op)
+        {
+            foreach (var (m, inst) in LiveResources(overrideSpec, keyword, exactNames, typeHints, op))
+            {
+                try { return Convert.ToString(GetValue(m, inst), System.Globalization.CultureInfo.InvariantCulture); } catch { }
             }
             return null;
         }
@@ -390,15 +417,19 @@ namespace RevolutionIdleHelper
 
         private static readonly Type[] Primitives = { typeof(double), typeof(float), typeof(decimal), typeof(long), typeof(ulong), typeof(int), typeof(uint) };
 
-        private static bool CanMultiply(Type t) => Primitives.Contains(t) || MultiplyOp(t) != null || DoubleConversions(t) != null;
+        private static bool CanApply(Type t, Op op) => Primitives.Contains(t) || ArithOp(t, op) != null || DoubleConversions(t) != null;
 
-        private static MethodInfo MultiplyOp(Type t)
+        private static readonly string[] MultiplyNames = { "op_Multiply", "Multiply", "Mul", "Times" };
+        private static readonly string[] AddNames = { "op_Addition", "Add", "Plus" };
+
+        private static MethodInfo ArithOp(Type t, Op op)
         {
             if (t.IsPrimitive || t == typeof(string) || t == typeof(object)) return null;
+            var names = op == Op.Multiply ? MultiplyNames : AddNames;
             try
             {
                 return t.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance)
-                    .Where(m => (m.Name == "op_Multiply" || m.Name == "Multiply" || m.Name == "Mul" || m.Name == "Times") && m.ReturnType == t)
+                    .Where(m => names.Contains(m.Name) && m.ReturnType == t)
                     .Where(m =>
                     {
                         var ps = m.GetParameters();
@@ -425,25 +456,27 @@ namespace RevolutionIdleHelper
             catch { return null; }
         }
 
-        private static bool TryMultiply(object v, Type t, double f, out object result)
+        private static bool TryApply(object v, Type t, Op op, double x, out object result)
         {
             result = null;
-            if (t == typeof(double)) result = (double)v * f;
-            else if (t == typeof(float)) result = (float)((float)v * f);
-            else if (t == typeof(decimal)) result = (decimal)v * (decimal)f;
-            else if (t == typeof(long)) result = (long)Math.Min((long)v * f, long.MaxValue);
-            else if (t == typeof(ulong)) result = (ulong)Math.Min((ulong)v * f, ulong.MaxValue);
-            else if (t == typeof(int)) result = (int)Math.Min((int)v * f, int.MaxValue);
-            else if (t == typeof(uint)) result = (uint)Math.Min((uint)v * f, uint.MaxValue);
+            double Calc(double a) => op == Op.Multiply ? a * x : a + x;
+            if (t == typeof(double)) result = Calc((double)v);
+            else if (t == typeof(float)) result = (float)Calc((float)v);
+            else if (t == typeof(decimal)) result = op == Op.Multiply ? (decimal)v * (decimal)x : (decimal)v + (decimal)x;
+            else if (t == typeof(long)) result = (long)Math.Min(Calc((long)v), long.MaxValue);
+            else if (t == typeof(ulong)) result = (ulong)Math.Min(Calc((ulong)v), ulong.MaxValue);
+            else if (t == typeof(int)) result = (int)Math.Min(Calc((int)v), int.MaxValue);
+            else if (t == typeof(uint)) result = (uint)Math.Min(Calc((uint)v), uint.MaxValue);
             if (result != null) return true;
 
-            var op = MultiplyOp(t);
-            if (op != null)
+            var method = ArithOp(t, op);
+            if (method != null)
             {
-                var factorType = op.GetParameters().Last().ParameterType;
-                object factorArg = factorType == t ? MakeArg(factorType, f) : Convert.ChangeType(f, factorType);
-                if (factorArg == null) return false;
-                result = op.IsStatic ? op.Invoke(null, new[] { v, factorArg }) : op.Invoke(v, new[] { factorArg });
+                var argType = method.GetParameters().Last().ParameterType;
+                object arg = argType == t ? MakeArg(argType, x) : Convert.ChangeType(x, argType);
+                if (arg == null) return false;
+                result = method.IsStatic ? method.Invoke(null, new[] { v, arg }) : method.Invoke(v, new[] { arg });
+                // Some "Add" methods mutate in place and return the same object; either way, result is the new value.
                 return result != null;
             }
 
@@ -451,7 +484,7 @@ namespace RevolutionIdleHelper
             if (conv != null)
             {
                 var d = (double)conv.Item1.Invoke(null, new[] { v });
-                result = conv.Item2.Invoke(null, new object[] { d * f });
+                result = conv.Item2.Invoke(null, new object[] { Calc(d) });
                 return true;
             }
             return false;

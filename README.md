@@ -4,7 +4,7 @@ A MelonLoader mod for Revolution Idle (Steam) that adds an in-game panel of help
 
 | Button | What it does |
 |---|---|
-| Add 500M Souls | Calls the game's debug souls function (amount is set by `SoulsAmount`) |
+| Add 500M Souls | Calls the game's debug souls function. If that function is missing or doesn't change your souls, it adds the amount to your souls directly. The amount is set by `SoulsAmount` |
 | Reset Souls Flag | Clears the "souls already added" flag so you can add souls again |
 | Reach Infinity | Triggers an Infinity reset right away |
 | Reach Eternity | Triggers an Eternity reset right away |
@@ -20,7 +20,7 @@ Press **F8** to show or hide the panel. When the panel is hidden, a small **RI+*
 
 ## Install (prebuilt)
 
-Download the DLL from the [`downloads`](downloads/) folder and copy it into the game's `Mods` folder. [downloads/README.md](downloads/README.md) explains which of the two builds (Mono or IL2CPP) to use.
+Download the DLL from the [`downloads`](downloads/) folder and copy it into the game's `Mods` folder. The game is an IL2CPP build, and that's what this DLL is built for.
 
 ## Build it yourself
 
@@ -45,6 +45,7 @@ If a button reports that nothing was found, or the wrong method is called:
    Override_AddSouls = "DebugManager.AddSouls"
    Override_SoulsFlag = "DebugManager.soulsAdded"
    Override_Infinity = "PrestigeManager.DoInfinity"
+   Override_SoulsValue = "PlayerData.souls"
    Override_Score = "PlayerData.score"
    ```
 

@@ -17,7 +17,7 @@ namespace RevolutionIdleHelper
         private MelonPreferences_Entry<string> _toggleKey;
         private MelonPreferences_Entry<double> _soulsAmount;
         private MelonPreferences_Entry<float> _speedMultiplier;
-        private MelonPreferences_Entry<string> _ovSouls, _ovSoulsFlag, _ovInfinity, _ovEternity, _ovUnity, _ovAchievements, _ovAnimals, _ovScore, _ovStardust;
+        private MelonPreferences_Entry<string> _ovSouls, _ovSoulsFlag, _ovInfinity, _ovEternity, _ovUnity, _ovAchievements, _ovAnimals, _ovScore, _ovStardust, _ovSoulsValue;
 
         // ---------------------------------------------------------------- state
         private bool _showPanel = true;
@@ -48,6 +48,7 @@ namespace RevolutionIdleHelper
             _ovUnity = _prefs.CreateEntry("Override_Unity", "", description: ovHelp);
             _ovAchievements = _prefs.CreateEntry("Override_UnlockAchievements", "", description: ovHelp);
             _ovAnimals = _prefs.CreateEntry("Override_BuyAllAnimals", "", description: ovHelp);
+            _ovSoulsValue = _prefs.CreateEntry("Override_SoulsValue", "", description: ovHelp + " (the field/property holding Souls; used when the debug function has no effect)");
             _ovScore = _prefs.CreateEntry("Override_Score", "", description: ovHelp + " (the field/property holding Score)");
             _ovStardust = _prefs.CreateEntry("Override_Stardust", "", description: ovHelp + " (the field/property holding Stardust)");
 
@@ -176,11 +177,53 @@ namespace RevolutionIdleHelper
             MustContainAny = new[] { "Debug", "Cheat", "Add", "Give", "Grant" },
             Prefer = new[] { "Debug", "Cheat", "Add" },
             TypeHints = new[] { "Debug", "Cheat", "Soul" },
+            SkipUiTypes = true,
         };
+
+        private static readonly string[] SoulNames = { "souls", "soul", "currentSouls", "soulsAmount", "soulAmount", "soulCount", "soulsValue" };
 
         private void AddSouls()
         {
-            Call("AddSouls", _ovSouls.Value, SoulsSearch, "Added souls.", _soulsAmount.Value);
+            double amount = _soulsAmount.Value;
+            const GameBridge.Op add = GameBridge.Op.Add;
+            string before = GameBridge.ReadResource(_ovSoulsValue.Value, "soul", SoulNames, ResourceTypeHints, add);
+
+            // 1. The game's own debug function.
+            MethodInfo debug = null;
+            Exception debugError = null;
+            try
+            {
+                debug = Resolve("AddSouls", _ovSouls.Value, SoulsSearch);
+                GameBridge.Invoke(debug, amount);
+            }
+            catch (Exception e)
+            {
+                debugError = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                LoggerInstance.Warning("Debug souls function failed: " + debugError.Message);
+            }
+
+            string after = GameBridge.ReadResource(_ovSoulsValue.Value, "soul", SoulNames, ResourceTypeHints, add);
+            if (debugError == null && before != null && after != null && before != after)
+            {
+                _status = "Added souls via the debug function.";
+                LoggerInstance.Msg($"Souls {before} -> {after} via {GameBridge.Describe(debug)}");
+                return;
+            }
+            if (debugError == null && before == null)
+            {
+                _status = "Called the debug function, but could not find the souls value to confirm it. Set Override_SoulsValue.";
+                LoggerInstance.Msg("Called " + GameBridge.Describe(debug));
+                return;
+            }
+
+            // 2. Debug function missing, failed, or had no effect (e.g. its one-time flag is set): add to souls directly.
+            if (debugError == null) LoggerInstance.Msg("Debug function ran but souls did not change; adding directly.");
+            var result = GameBridge.ModifyResource(_ovSoulsValue.Value, "soul", SoulNames, ResourceTypeHints, add, amount);
+            if (result == null)
+                throw new MissingFieldException("Add Souls: debug function " + (debugError != null ? "failed (" + debugError.Message + ")" : "had no effect") +
+                                                " and no souls value was found. Use 'Dump game members' and set Override_AddSouls or Override_SoulsValue.");
+            _status = $"Added {amount:0,0} souls directly.";
+            LoggerInstance.Msg("Souls added directly: " + result);
         }
 
         private void ResetSoulsFlag()
