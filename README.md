@@ -1,0 +1,46 @@
+# Revolution Idle Helper
+
+A MelonLoader mod for Revolution Idle (Steam) that adds an in-game panel of helper buttons.
+
+| Button | What it does |
+|---|---|
+| Add 500M Souls | Calls the game's debug souls function (amount is set by `SoulsAmount`) |
+| Reset Souls Flag | Clears the "souls already added" flag so you can add souls again |
+| Reach Infinity | Triggers an Infinity reset right away |
+| Reach Eternity | Triggers an Eternity reset right away |
+| Reach Unity | Triggers a Unity reset right away |
+| Unlock All Achievements | Unlocks every achievement |
+| Buy All Animals | Buys all animals |
+| Speed x10 | Multiplies the game's time scale by 10. It multiplies whatever the game already sets, so it stacks with Time Flux (up to 600x) |
+| Dump game members | Writes `UserData/RevolutionIdleHelper_dump.txt`, which lists the game's methods and fields for configuring overrides |
+
+Press **F8** to show or hide the panel. When the panel is hidden, a small **RI+** button stays in the top-left corner.
+
+## Install
+
+1. Install [MelonLoader](https://github.com/LavaGang/MelonLoader) (0.6 or newer) into Revolution Idle and start the game once. This generates the `MelonLoader` folders.
+2. Build the mod. This needs the .NET 8 SDK:
+   ```bash
+   dotnet build -c Release -p:GamePath="C:\Program Files (x86)\Steam\steamapps\common\Revolution Idle"
+   ```
+   The build detects whether the game is IL2CPP or Mono and copies `RevolutionIdleHelper.dll` into the game's `Mods` folder.
+3. Start the game.
+
+## How it finds game code
+
+The mod uses reflection, so it does not depend on exact class names. For each button it searches `Assembly-CSharp` for a likely method, such as `DebugAddSouls` or `DoInfinity`. It then finds a live object to call it on: a static `Instance` singleton, a scene object, or a static reference. The method it picked appears in the MelonLoader console the first time you press each button.
+
+If a button reports that nothing was found, or the wrong method is called:
+
+1. Click **Dump game members** and open `UserData/RevolutionIdleHelper_dump.txt`.
+2. Find the correct method or field.
+3. Set it in `UserData/MelonPreferences.cfg` under `[RevolutionIdleHelper]`, for example:
+   ```toml
+   Override_AddSouls = "DebugManager.AddSouls"
+   Override_SoulsFlag = "DebugManager.soulsAdded"
+   Override_Infinity = "PrestigeManager.DoInfinity"
+   ```
+
+Other settings: `ToggleKey`, `SoulsAmount` and `SpeedMultiplier`.
+
+Back up your save before using the reset or unlock buttons.

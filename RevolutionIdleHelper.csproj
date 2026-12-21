@@ -1,0 +1,61 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Build against your own install of Revolution Idle (with MelonLoader already installed and run once):
+
+      dotnet build -c Release -p:GamePath="C:\Program Files (x86)\Steam\steamapps\common\Revolution Idle"
+
+    The project detects whether the game is IL2CPP (MelonLoader\Il2CppAssemblies exists) or Mono
+    and picks the right target framework and references. Without a game folder it falls back to
+    public NuGet stubs (Mono flavour), which is only useful for checking that the code compiles.
+  -->
+
+  <PropertyGroup>
+    <GamePath Condition="'$(GamePath)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Revolution Idle</GamePath>
+    <HasGame Condition="Exists('$(GamePath)\MelonLoader')">true</HasGame>
+    <IsIl2Cpp Condition="'$(IsIl2Cpp)' == '' and Exists('$(GamePath)\MelonLoader\Il2CppAssemblies')">true</IsIl2Cpp>
+
+    <AssemblyName>RevolutionIdleHelper</AssemblyName>
+    <RootNamespace>RevolutionIdleHelper</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <NoWarn>$(NoWarn);MSB3277;CS0618</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(IsIl2Cpp)' == 'true'">
+    <TargetFramework>net6.0</TargetFramework>
+    <DefineConstants>$(DefineConstants);IL2CPP</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(IsIl2Cpp)' != 'true'">
+    <TargetFramework>net472</TargetFramework>
+  </PropertyGroup>
+
+  <!-- IL2CPP game -->
+  <ItemGroup Condition="'$(HasGame)' == 'true' and '$(IsIl2Cpp)' == 'true'">
+    <Reference Include="$(GamePath)\MelonLoader\net6\*.dll" Private="false" />
+    <Reference Include="$(GamePath)\MelonLoader\Il2CppAssemblies\*.dll" Private="false" />
+  </ItemGroup>
+
+  <!-- Mono game -->
+  <ItemGroup Condition="'$(HasGame)' == 'true' and '$(IsIl2Cpp)' != 'true'">
+    <Reference Include="$(GamePath)\MelonLoader\net35\MelonLoader.dll" Private="false" />
+    <Reference Include="$(GamePath)\*_Data\Managed\UnityEngine*.dll" Private="false" />
+  </ItemGroup>
+
+  <!-- No game folder: compile-check only -->
+  <ItemGroup Condition="'$(HasGame)' != 'true'">
+    <PackageReference Include="LavaGang.MelonLoader" Version="0.6.6" />
+    <PackageReference Include="UnityEngine.Modules" Version="2021.3.33" IncludeAssets="compile" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- Copy the built mod into the game's Mods folder when building against the game -->
+  <Target Name="CopyToMods" AfterTargets="Build" Condition="'$(HasGame)' == 'true'">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(GamePath)\Mods" />
+    <Message Importance="high" Text="Copied $(TargetFileName) to $(GamePath)\Mods" />
+  </Target>
+
+</Project>

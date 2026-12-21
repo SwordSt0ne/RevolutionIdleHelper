@@ -1,0 +1,393 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using MelonLoader;
+#if IL2CPP
+using Il2CppInterop.Runtime;
+#endif
+
+namespace RevolutionIdleHelper
+{
+    /// <summary>
+    /// Finds and calls the game's own methods by reflection, so the mod does not hard-depend on
+    /// exact class names. Every lookup can be overridden from MelonPreferences
+    /// ("TypeName.MemberName") if the automatic search picks the wrong thing.
+    /// </summary>
+    internal static class GameBridge
+    {
+        private const BindingFlags All =
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+
+        private static readonly string[] GameAssemblyNames = { "Assembly-CSharp", "Assembly-CSharp-firstpass" };
+        private static readonly string[] SingletonNames = { "Instance", "instance", "_instance", "I", "Inst", "inst", "Singleton", "singleton", "Main", "main", "Current", "current" };
+
+        private static List<Type> _types;
+
+        public static MelonLogger.Instance Log;
+
+        public static List<Type> GameTypes
+        {
+            get
+            {
+                if (_types != null && _types.Count > 0) return _types;
+                _types = new List<Type>();
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    var name = asm.GetName().Name;
+                    if (!GameAssemblyNames.Contains(name)) continue;
+                    Type[] types;
+                    try { types = asm.GetTypes(); }
+                    catch (ReflectionTypeLoadException e) { types = e.Types.Where(t => t != null).ToArray(); }
+                    _types.AddRange(types.Where(t => !t.Name.Contains("<") && !t.Name.StartsWith("__")));
+                }
+                return _types;
+            }
+        }
+
+        // ------------------------------------------------------------------ method lookup
+
+        /// <summary>A rule for picking a method when no exact name is configured.</summary>
+        public sealed class Search
+        {
+            public string[] ExactNames = new string[0];     // tried first, in order
+            public string[] MustContainAll = new string[0]; // all required (method name or type name)
+            public string[] MustContainAny = new string[0]; // at least one required in the method name
+            public string[] Prefer = new string[0];         // bonus score when present in the method name
+            public string[] TypeHints = new string[0];      // bonus score when present in the type name
+        }
+
+        private static readonly string[] BadPrefixes = { "get_", "set_", "add_", "remove_", "Can", "Is", "Has", "Get", "Update", "Refresh", "Show", "Hide", "Display", "Draw", "Calc", "Calculate", "Check", "Should", "Set", "Load", "Save", "Format", "Animate", "Play" };
+
+        public static MethodInfo FindMethod(string overrideSpec, Search s, out string description)
+        {
+            description = null;
+
+            if (!string.IsNullOrEmpty(overrideSpec))
+            {
+                var m = ResolveSpecMethod(overrideSpec);
+                if (m != null) { description = Describe(m); return m; }
+                Log.Warning($"Configured method '{overrideSpec}' was not found, falling back to automatic search.");
+            }
+
+            var methods = GameTypes.SelectMany(SafeMethods).Where(m => !m.IsAbstract && !m.ContainsGenericParameters).ToList();
+
+            foreach (var exact in s.ExactNames)
+            {
+                var hit = methods
+                    .Where(m => m.Name.Equals(exact, StringComparison.OrdinalIgnoreCase) && Contains(m.DeclaringType.Name + m.Name, s.MustContainAll))
+                    .OrderBy(m => m.GetParameters().Count(p => !p.IsOptional))
+                    .ThenByDescending(m => Score(m, s))
+                    .FirstOrDefault();
+                if (hit != null) { description = Describe(hit); return hit; }
+            }
+
+            var best = methods
+                .Where(m => !BadPrefixes.Any(p => m.Name.StartsWith(p, StringComparison.Ordinal)))
+                .Where(m => Contains(m.DeclaringType.Name + "." + m.Name, s.MustContainAll))
+                .Where(m => s.MustContainAny.Length == 0 || s.MustContainAny.Any(k => m.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0))
+                .Where(m => m.GetParameters().Count(p => !p.IsOptional) <= 2)
+                .OrderByDescending(m => Score(m, s))
+                .FirstOrDefault();
+            if (best != null) description = Describe(best) + " (auto-detected)";
+            return best;
+        }
+
+        private static int Score(MethodInfo m, Search s)
+        {
+            int score = 0;
+            foreach (var p in s.Prefer) if (m.Name.IndexOf(p, StringComparison.OrdinalIgnoreCase) >= 0) score += 10;
+            foreach (var h in s.TypeHints) if (m.DeclaringType.Name.IndexOf(h, StringComparison.OrdinalIgnoreCase) >= 0) score += 5;
+            score -= m.GetParameters().Count(p => !p.IsOptional) * 3;
+            score -= m.Name.Length / 8; // prefer short, direct names
+            return score;
+        }
+
+        private static bool Contains(string haystack, string[] needles) =>
+            needles.All(n => haystack.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0);
+
+        private static IEnumerable<MethodInfo> SafeMethods(Type t)
+        {
+            try { return t.GetMethods(All); } catch { return Enumerable.Empty<MethodInfo>(); }
+        }
+
+        private static Type FindType(string name)
+        {
+            return GameTypes.FirstOrDefault(t => t.FullName == name || t.Name == name
+                                                 || t.FullName == "Il2Cpp." + name || (t.FullName ?? "").EndsWith("." + name));
+        }
+
+        private static MethodInfo ResolveSpecMethod(string spec)
+        {
+            int dot = spec.LastIndexOf('.');
+            if (dot <= 0) return null;
+            var type = FindType(spec.Substring(0, dot));
+            var name = spec.Substring(dot + 1);
+            return type?.GetMethods(All).Where(m => m.Name == name).OrderBy(m => m.GetParameters().Length).FirstOrDefault();
+        }
+
+        public static string Describe(MemberInfo m) =>
+            $"{m.DeclaringType.FullName}.{m.Name}" + (m is MethodInfo mi ? "(" + string.Join(", ", mi.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name)) + ")" : "");
+
+        // ------------------------------------------------------------------ invocation
+
+        /// <summary>Calls a method, finding an object to call it on and filling its parameters.</summary>
+        public static object Invoke(MethodInfo m, double amount)
+        {
+            object target = null;
+            if (!m.IsStatic)
+            {
+                target = FindInstance(m.DeclaringType);
+                if (target == null)
+                    throw new InvalidOperationException($"No live instance of {m.DeclaringType.FullName} found (is a save loaded?).");
+            }
+            var args = m.GetParameters().Select(p => MakeArg(p, amount)).ToArray();
+            return m.Invoke(target, args);
+        }
+
+        private static object MakeArg(ParameterInfo p, double amount)
+        {
+            if (p.IsOptional && p.DefaultValue != DBNull.Value && p.DefaultValue != Missing.Value) return p.DefaultValue;
+            var t = p.ParameterType;
+            if (t.IsByRef) t = t.GetElementType();
+            if (t == typeof(bool)) return true; // "force"/"skipChecks" style flags
+            if (t == typeof(string)) return "";
+            if (t == typeof(double)) return amount;
+            if (t == typeof(float)) return (float)amount;
+            if (t == typeof(decimal)) return (decimal)amount;
+            if (t == typeof(long)) return (long)amount;
+            if (t == typeof(ulong)) return (ulong)amount;
+            if (t == typeof(int)) return (int)Math.Min(amount, int.MaxValue);
+            if (t == typeof(uint)) return (uint)Math.Min(amount, uint.MaxValue);
+
+            // Big-number types (BigDouble, etc.): try implicit conversion or a numeric constructor.
+            var conv = t.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .FirstOrDefault(x => (x.Name == "op_Implicit" || x.Name == "op_Explicit") && x.ReturnType == t
+                                     && x.GetParameters().Length == 1 && x.GetParameters()[0].ParameterType == typeof(double));
+            if (conv != null) return conv.Invoke(null, new object[] { amount });
+            var ctor = t.GetConstructor(new[] { typeof(double) });
+            if (ctor != null) return ctor.Invoke(new object[] { amount });
+
+            if (t.IsEnum) return Enum.GetValues(t).GetValue(0);
+            return t.IsValueType ? Activator.CreateInstance(t) : null;
+        }
+
+        /// <summary>Finds a live object of the given type: static singleton, then scene object, then any static reference.</summary>
+        public static object FindInstance(Type type)
+        {
+            // 1. Singleton on the type itself (or its base types)
+            for (var t = type; t != null && t != typeof(object); t = t.BaseType)
+            {
+                foreach (var n in SingletonNames)
+                {
+                    var v = ReadStatic(t, n, type);
+                    if (v != null) return v;
+                }
+            }
+
+            // 2. Any static field/property on the type that holds an instance of it
+            foreach (var v in StaticValuesOfType(type, type)) return v;
+
+            // 3. Scene object
+            if (typeof(UnityEngine.Object).IsAssignableFrom(type))
+            {
+                var o = FindUnityObject(type);
+                if (o != null) return o;
+            }
+
+            // 4. Static reference held anywhere in the game, or one level down inside a singleton
+            foreach (var t in GameTypes)
+                foreach (var v in StaticValuesOfType(t, type)) return v;
+            foreach (var t in GameTypes)
+            {
+                foreach (var n in SingletonNames)
+                {
+                    var holder = ReadStatic(t, n, t);
+                    if (holder == null) continue;
+                    var inner = InstanceValueOfType(holder, type);
+                    if (inner != null) return inner;
+                }
+            }
+            return null;
+        }
+
+        private static object ReadStatic(Type t, string name, Type wanted)
+        {
+            const BindingFlags f = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.FlattenHierarchy;
+            try
+            {
+                var p = t.GetProperty(name, f);
+                if (p != null && p.GetIndexParameters().Length == 0 && wanted.IsAssignableFrom(p.PropertyType))
+                {
+                    var v = p.GetValue(null, null);
+                    if (IsAlive(v)) return v;
+                }
+                var fi = t.GetField(name, f);
+                if (fi != null && wanted.IsAssignableFrom(fi.FieldType))
+                {
+                    var v = fi.GetValue(null);
+                    if (IsAlive(v)) return v;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static IEnumerable<object> StaticValuesOfType(Type holder, Type wanted)
+        {
+            const BindingFlags f = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly;
+            var found = new List<object>();
+            try
+            {
+                foreach (var p in holder.GetProperties(f))
+                {
+                    if (p.GetIndexParameters().Length != 0 || !wanted.IsAssignableFrom(p.PropertyType)) continue;
+                    try { var v = p.GetValue(null, null); if (IsAlive(v)) found.Add(v); } catch { }
+                }
+                foreach (var fi in holder.GetFields(f))
+                {
+                    if (!wanted.IsAssignableFrom(fi.FieldType)) continue;
+                    try { var v = fi.GetValue(null); if (IsAlive(v)) found.Add(v); } catch { }
+                }
+            }
+            catch { }
+            return found;
+        }
+
+        private static object InstanceValueOfType(object holder, Type wanted)
+        {
+            const BindingFlags f = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            var t = holder.GetType();
+            try
+            {
+                foreach (var p in t.GetProperties(f))
+                {
+                    if (p.GetIndexParameters().Length != 0 || !wanted.IsAssignableFrom(p.PropertyType)) continue;
+                    try { var v = p.GetValue(holder, null); if (IsAlive(v)) return v; } catch { }
+                }
+                foreach (var fi in t.GetFields(f))
+                {
+                    if (!wanted.IsAssignableFrom(fi.FieldType)) continue;
+                    try { var v = fi.GetValue(holder); if (IsAlive(v)) return v; } catch { }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool IsAlive(object v)
+        {
+            if (v == null) return false;
+            if (v is UnityEngine.Object uo) return uo != null; // Unity's destroyed-object check
+            return true;
+        }
+
+        private static object FindUnityObject(Type type)
+        {
+#if IL2CPP
+            var il2Type = Il2CppType.From(type, false);
+            if (il2Type == null) return null;
+            var obj = UnityEngine.Object.FindObjectOfType(il2Type);
+            if (obj == null) return null;
+            // Wrap the native object in the managed interop type so its methods can be invoked.
+            return Activator.CreateInstance(type, obj.Pointer);
+#else
+            var obj = UnityEngine.Object.FindObjectOfType(type);
+            return obj == null ? null : obj;
+#endif
+        }
+
+        // ------------------------------------------------------------------ boolean flags
+
+        /// <summary>Sets every matching bool field/property (static and on live instances) to the given value.</summary>
+        public static List<string> SetBoolFlags(string overrideSpec, Type preferredType, string[] mustContainAll, string[] mustContainAny, bool value)
+        {
+            var changed = new List<string>();
+            IEnumerable<(Type type, MemberInfo member)> candidates;
+
+            if (!string.IsNullOrEmpty(overrideSpec))
+            {
+                int dot = overrideSpec.LastIndexOf('.');
+                var t = dot > 0 ? FindType(overrideSpec.Substring(0, dot)) : null;
+                var name = dot > 0 ? overrideSpec.Substring(dot + 1) : overrideSpec;
+                candidates = t == null
+                    ? Enumerable.Empty<(Type, MemberInfo)>()
+                    : t.GetMembers(All).Where(m => m.Name == name).Select(m => (t, m));
+            }
+            else
+            {
+                var types = preferredType != null ? new[] { preferredType }.Concat(GameTypes.Where(x => x != preferredType)) : GameTypes;
+                candidates = types.SelectMany(t => SafeMembers(t).Select(m => (t, m)))
+                    .Where(x => Contains(x.m.Name, mustContainAll)
+                                && (mustContainAny.Length == 0 || mustContainAny.Any(k => x.m.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0)));
+            }
+
+            foreach (var (type, member) in candidates)
+            {
+                try
+                {
+                    if (member is FieldInfo fi && fi.FieldType == typeof(bool) && !fi.IsLiteral && !fi.IsInitOnly)
+                    {
+                        if (fi.IsStatic) fi.SetValue(null, value);
+                        else { var inst = FindInstance(type); if (inst == null) continue; fi.SetValue(inst, value); }
+                        changed.Add(Describe(fi));
+                    }
+                    else if (member is PropertyInfo pi && pi.PropertyType == typeof(bool) && pi.CanWrite && pi.GetIndexParameters().Length == 0)
+                    {
+                        var setter = pi.GetSetMethod(true);
+                        if (setter.IsStatic) pi.SetValue(null, value, null);
+                        else { var inst = FindInstance(type); if (inst == null) continue; pi.SetValue(inst, value, null); }
+                        changed.Add(Describe(pi));
+                    }
+                }
+                catch (Exception e) { Log.Warning($"Could not set {Describe(member)}: {e.InnerException?.Message ?? e.Message}"); }
+            }
+            return changed.Distinct().ToList();
+        }
+
+        private static IEnumerable<MemberInfo> SafeMembers(Type t)
+        {
+            try { return t.GetFields(All).Cast<MemberInfo>().Concat(t.GetProperties(All)); } catch { return Enumerable.Empty<MemberInfo>(); }
+        }
+
+        // ------------------------------------------------------------------ diagnostics
+
+        private static readonly string[] DumpKeywords = { "Debug", "Cheat", "Soul", "Infinity", "Eternity", "Unity", "Achievement", "Animal", "Prestige", "Reset", "Speed", "Flux", "TimeScale" };
+
+        /// <summary>Writes every game method/field whose name matches a keyword, to help configure overrides.</summary>
+        public static string Dump(string folder)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("Revolution Idle Helper - member dump");
+            sb.AppendLine("Put 'TypeName.MemberName' values from here into UserData/MelonPreferences.cfg under [RevolutionIdleHelper] to override auto-detection.");
+            sb.AppendLine();
+            foreach (var t in GameTypes.OrderBy(t => t.FullName))
+            {
+                var typeHit = DumpKeywords.Any(k => t.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0);
+                var lines = new List<string>();
+                foreach (var m in SafeMethods(t))
+                {
+                    if (typeHit || DumpKeywords.Any(k => m.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0))
+                        lines.Add("  method " + (m.IsStatic ? "static " : "") + m.ReturnType.Name + " " + m.Name + "(" +
+                                  string.Join(", ", m.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name)) + ")");
+                }
+                foreach (var m in SafeMembers(t))
+                {
+                    var mt = m is FieldInfo f ? f.FieldType : ((PropertyInfo)m).PropertyType;
+                    if (typeHit || DumpKeywords.Any(k => m.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0))
+                        lines.Add("  " + (m is FieldInfo ? "field " : "prop  ") + mt.Name + " " + m.Name);
+                }
+                if (lines.Count == 0) continue;
+                sb.AppendLine(t.FullName);
+                foreach (var l in lines.Distinct()) sb.AppendLine(l);
+                sb.AppendLine();
+            }
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, "RevolutionIdleHelper_dump.txt");
+            File.WriteAllText(path, sb.ToString());
+            return path;
+        }
+    }
+}
