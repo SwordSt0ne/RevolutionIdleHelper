@@ -11,12 +11,18 @@ A MelonLoader mod for Revolution Idle (Steam) that adds an in-game panel of help
 | Reach Unity | Triggers a Unity reset right away |
 | Unlock All Achievements | Unlocks every achievement |
 | Buy All Animals | Buys all animals |
+| x10 Score | Multiplies your current Score by 10 |
+| x10 Stardust | Multiplies your current Stardust by 10 |
 | Speed x10 | Multiplies the game's time scale by 10. It multiplies whatever the game already sets, so it stacks with Time Flux (up to 600x) |
 | Dump game members | Writes `UserData/RevolutionIdleHelper_dump.txt`, which lists the game's methods and fields for configuring overrides |
 
 Press **F8** to show or hide the panel. When the panel is hidden, a small **RI+** button stays in the top-left corner.
 
-## Install
+## Install (prebuilt)
+
+Download the DLL from the [`downloads`](downloads/) folder and copy it into the game's `Mods` folder. [downloads/README.md](downloads/README.md) explains which of the two builds (Mono or IL2CPP) to use.
+
+## Build it yourself
 
 1. Install [MelonLoader](https://github.com/LavaGang/MelonLoader) (0.6 or newer) into Revolution Idle and start the game once. This generates the `MelonLoader` folders.
 2. Build the mod. This needs the .NET 8 SDK:
@@ -28,7 +34,7 @@ Press **F8** to show or hide the panel. When the panel is hidden, a small **RI+*
 
 ## How it finds game code
 
-The mod uses reflection, so it does not depend on exact class names. For each button it searches `Assembly-CSharp` for a likely method, such as `DebugAddSouls` or `DoInfinity`. It then finds a live object to call it on: a static `Instance` singleton, a scene object, or a static reference. The method it picked appears in the MelonLoader console the first time you press each button.
+The mod uses reflection, so it does not depend on exact class names. For each button it searches `Assembly-CSharp` for a likely method, such as `DebugAddSouls` or `DoInfinity`. It then finds a live object to call it on: a static `Instance` singleton, a scene object, or a static reference. The method it picked appears in the MelonLoader console the first time you press each button. The x10 Score and x10 Stardust buttons find the field or property that holds the value (`score`, `stardust`, and similar names) and multiply it by 10. They work with plain numbers and with big-number or anti-cheat wrapper types. The console shows the old and new values.
 
 If a button reports that nothing was found, or the wrong method is called:
 
@@ -39,6 +45,7 @@ If a button reports that nothing was found, or the wrong method is called:
    Override_AddSouls = "DebugManager.AddSouls"
    Override_SoulsFlag = "DebugManager.soulsAdded"
    Override_Infinity = "PrestigeManager.DoInfinity"
+   Override_Score = "PlayerData.score"
    ```
 
 Other settings: `ToggleKey`, `SoulsAmount` and `SpeedMultiplier`.

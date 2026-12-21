@@ -7,7 +7,7 @@
 
     The project detects whether the game is IL2CPP (MelonLoader\Il2CppAssemblies exists) or Mono
     and picks the right target framework and references. Without a game folder it falls back to
-    public NuGet stubs (Mono flavour), which is only useful for checking that the code compiles.
+    public NuGet stubs; pass -p:IsIl2Cpp=true or false to pick the flavour (this is how downloads/ is built).
   -->
 
   <PropertyGroup>

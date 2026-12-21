@@ -5,9 +5,6 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using MelonLoader;
-#if IL2CPP
-using Il2CppInterop.Runtime;
-#endif
 
 namespace RevolutionIdleHelper
 {
@@ -152,6 +149,11 @@ namespace RevolutionIdleHelper
             if (p.IsOptional && p.DefaultValue != DBNull.Value && p.DefaultValue != Missing.Value) return p.DefaultValue;
             var t = p.ParameterType;
             if (t.IsByRef) t = t.GetElementType();
+            return MakeArg(t, amount);
+        }
+
+        private static object MakeArg(Type t, double amount)
+        {
             if (t == typeof(bool)) return true; // "force"/"skipChecks" style flags
             if (t == typeof(string)) return "";
             if (t == typeof(double)) return amount;
@@ -284,19 +286,175 @@ namespace RevolutionIdleHelper
             return true;
         }
 
+        /// <summary>True when running under MelonLoader's IL2CPP runtime (interop assemblies loaded).</summary>
+        public static bool IsIl2Cpp => _il2cppTypeClass != null;
+        private static readonly Type _il2cppTypeClass = AppDomain.CurrentDomain.GetAssemblies()
+            .Where(a => a.GetName().Name == "Il2CppInterop.Runtime")
+            .Select(a => a.GetType("Il2CppInterop.Runtime.Il2CppType", false))
+            .FirstOrDefault(t => t != null);
+
         private static object FindUnityObject(Type type)
         {
-#if IL2CPP
-            var il2Type = Il2CppType.From(type, false);
+            if (!IsIl2Cpp)
+            {
+                // Mono: UnityEngine.Object.FindObjectOfType(type). Called by reflection because the IL2CPP
+                // interop assemblies do not have this System.Type overload, and the code must compile against both.
+                var monoFind = typeof(UnityEngine.Object).GetMethod("FindObjectOfType", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(Type) }, null);
+                var obj = monoFind?.Invoke(null, new object[] { type }) as UnityEngine.Object;
+                return obj == null ? null : obj;
+            }
+
+            // IL2CPP, done by reflection so one source file builds for both runtimes:
+            //   var il2Type = Il2CppType.From(type, false);
+            //   var obj = UnityEngine.Object.FindObjectOfType(il2Type);
+            //   return new T(obj.Pointer);
+            var from = _il2cppTypeClass.GetMethod("From", new[] { typeof(Type), typeof(bool) });
+            var il2Type = from?.Invoke(null, new object[] { type, false });
             if (il2Type == null) return null;
-            var obj = UnityEngine.Object.FindObjectOfType(il2Type);
-            if (obj == null) return null;
-            // Wrap the native object in the managed interop type so its methods can be invoked.
-            return Activator.CreateInstance(type, obj.Pointer);
-#else
-            var obj = UnityEngine.Object.FindObjectOfType(type);
-            return obj == null ? null : obj;
-#endif
+            var find = typeof(UnityEngine.Object).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .FirstOrDefault(m => m.Name == "FindObjectOfType" && !m.IsGenericMethod
+                                     && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType.IsInstanceOfType(il2Type));
+            var found = find?.Invoke(null, new[] { il2Type }) as UnityEngine.Object;
+            if (found == null) return null;
+            var ptr = (IntPtr)found.GetType().GetProperty("Pointer").GetValue(found, null);
+            return Activator.CreateInstance(type, ptr); // wrap the native object in the managed interop type
+        }
+
+        // ------------------------------------------------------------------ multiplying values
+
+        private static readonly string[] NotAResource = { "Text", "UI", "Label", "Display", "Mult", "Gain", "PerSec", "Rate", "Total", "Max", "Best", "Highest",
+                                                          "Lifetime", "Cost", "Price", "Required", "Req", "Bonus", "Button", "Color", "Format", "Prev", "Last", "Old", "Boost", "Upgrade" };
+        private static readonly string[] UiTypeWords = { "UI", "Text", "View", "Display", "Popup", "Tooltip", "Panel", "Button", "Window", "Label" };
+
+        /// <summary>Multiplies the first live game value matching the names (e.g. "score") by factor.</summary>
+        public static string MultiplyResource(string overrideSpec, string keyword, string[] exactNames, string[] typeHints, double factor)
+        {
+            IEnumerable<MemberInfo> candidates;
+            if (!string.IsNullOrEmpty(overrideSpec))
+            {
+                int dot = overrideSpec.LastIndexOf('.');
+                var t = dot > 0 ? FindType(overrideSpec.Substring(0, dot)) : null;
+                var name = dot > 0 ? overrideSpec.Substring(dot + 1) : overrideSpec;
+                candidates = t == null ? Enumerable.Empty<MemberInfo>() : SafeMembers(t).Where(m => m.Name == name);
+            }
+            else
+            {
+                var all = GameTypes.Where(t => !UiTypeWords.Any(w => t.Name.IndexOf(w, StringComparison.Ordinal) >= 0))
+                                   .SelectMany(SafeMembers)
+                                   .Where(m => CanMultiply(MemberType(m)) && IsWritable(m))
+                                   .ToList();
+                int TypeScore(MemberInfo m) => -typeHints.Count(h => m.DeclaringType.Name.IndexOf(h, StringComparison.OrdinalIgnoreCase) >= 0);
+                var exact = all.Where(m => exactNames.Any(n => Strip(m.Name).Equals(n, StringComparison.OrdinalIgnoreCase)))
+                               .OrderBy(m => Array.FindIndex(exactNames, n => Strip(m.Name).Equals(n, StringComparison.OrdinalIgnoreCase)))
+                               .ThenBy(TypeScore);
+                var fuzzy = all.Where(m => m.Name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0
+                                           && !NotAResource.Any(w => m.Name.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0))
+                               .OrderBy(TypeScore).ThenBy(m => m.Name.Length);
+                candidates = exact.Concat(fuzzy).Distinct();
+            }
+
+            foreach (var m in candidates)
+            {
+                bool isStatic = m is FieldInfo f ? f.IsStatic : (((PropertyInfo)m).GetGetMethod(true)?.IsStatic ?? false);
+                object inst = null;
+                if (!isStatic) { inst = FindInstance(m.DeclaringType); if (inst == null) continue; }
+
+                var type = MemberType(m);
+                var before = GetValue(m, inst);
+                if (before == null || !TryMultiply(before, type, factor, out var after)) continue;
+                SetValue(m, inst, after);
+                return $"{Describe(m)}: {before} -> {after}";
+            }
+            return null;
+        }
+
+        private static string Strip(string n)
+        {
+            if (n.StartsWith("m_")) n = n.Substring(2);
+            return n.TrimStart('_');
+        }
+
+        private static Type MemberType(MemberInfo m) => m is FieldInfo f ? f.FieldType : ((PropertyInfo)m).PropertyType;
+
+        private static bool IsWritable(MemberInfo m) =>
+            m is FieldInfo f ? !f.IsLiteral && !f.IsInitOnly
+                             : ((PropertyInfo)m).CanWrite && ((PropertyInfo)m).CanRead && ((PropertyInfo)m).GetIndexParameters().Length == 0;
+
+        private static object GetValue(MemberInfo m, object inst) =>
+            m is FieldInfo f ? f.GetValue(inst) : ((PropertyInfo)m).GetValue(inst, null);
+
+        private static void SetValue(MemberInfo m, object inst, object v)
+        {
+            if (m is FieldInfo f) f.SetValue(inst, v); else ((PropertyInfo)m).SetValue(inst, v, null);
+        }
+
+        private static readonly Type[] Primitives = { typeof(double), typeof(float), typeof(decimal), typeof(long), typeof(ulong), typeof(int), typeof(uint) };
+
+        private static bool CanMultiply(Type t) => Primitives.Contains(t) || MultiplyOp(t) != null || DoubleConversions(t) != null;
+
+        private static MethodInfo MultiplyOp(Type t)
+        {
+            if (t.IsPrimitive || t == typeof(string) || t == typeof(object)) return null;
+            try
+            {
+                return t.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance)
+                    .Where(m => (m.Name == "op_Multiply" || m.Name == "Multiply" || m.Name == "Mul" || m.Name == "Times") && m.ReturnType == t)
+                    .Where(m =>
+                    {
+                        var ps = m.GetParameters();
+                        if (m.IsStatic) return ps.Length == 2 && ps[0].ParameterType == t && (Primitives.Contains(ps[1].ParameterType) || ps[1].ParameterType == t);
+                        return ps.Length == 1 && (Primitives.Contains(ps[0].ParameterType) || ps[0].ParameterType == t);
+                    })
+                    .OrderBy(m => m.GetParameters().Last().ParameterType == typeof(double) ? 0 : 1)
+                    .FirstOrDefault();
+            }
+            catch { return null; }
+        }
+
+        // For wrappers such as ObscuredDouble: implicit/explicit conversion to and from double.
+        private static Tuple<MethodInfo, MethodInfo> DoubleConversions(Type t)
+        {
+            if (t.IsPrimitive || t == typeof(string) || t == typeof(object)) return null;
+            try
+            {
+                var ops = t.GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == "op_Implicit" || m.Name == "op_Explicit").ToList();
+                var to = ops.FirstOrDefault(m => m.ReturnType == typeof(double) && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == t);
+                var from = ops.FirstOrDefault(m => m.ReturnType == t && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(double));
+                return to != null && from != null ? Tuple.Create(to, from) : null;
+            }
+            catch { return null; }
+        }
+
+        private static bool TryMultiply(object v, Type t, double f, out object result)
+        {
+            result = null;
+            if (t == typeof(double)) result = (double)v * f;
+            else if (t == typeof(float)) result = (float)((float)v * f);
+            else if (t == typeof(decimal)) result = (decimal)v * (decimal)f;
+            else if (t == typeof(long)) result = (long)Math.Min((long)v * f, long.MaxValue);
+            else if (t == typeof(ulong)) result = (ulong)Math.Min((ulong)v * f, ulong.MaxValue);
+            else if (t == typeof(int)) result = (int)Math.Min((int)v * f, int.MaxValue);
+            else if (t == typeof(uint)) result = (uint)Math.Min((uint)v * f, uint.MaxValue);
+            if (result != null) return true;
+
+            var op = MultiplyOp(t);
+            if (op != null)
+            {
+                var factorType = op.GetParameters().Last().ParameterType;
+                object factorArg = factorType == t ? MakeArg(factorType, f) : Convert.ChangeType(f, factorType);
+                if (factorArg == null) return false;
+                result = op.IsStatic ? op.Invoke(null, new[] { v, factorArg }) : op.Invoke(v, new[] { factorArg });
+                return result != null;
+            }
+
+            var conv = DoubleConversions(t);
+            if (conv != null)
+            {
+                var d = (double)conv.Item1.Invoke(null, new[] { v });
+                result = conv.Item2.Invoke(null, new object[] { d * f });
+                return true;
+            }
+            return false;
         }
 
         // ------------------------------------------------------------------ boolean flags
@@ -354,7 +512,7 @@ namespace RevolutionIdleHelper
 
         // ------------------------------------------------------------------ diagnostics
 
-        private static readonly string[] DumpKeywords = { "Debug", "Cheat", "Soul", "Infinity", "Eternity", "Unity", "Achievement", "Animal", "Prestige", "Reset", "Speed", "Flux", "TimeScale" };
+        private static readonly string[] DumpKeywords = { "Debug", "Cheat", "Soul", "Score", "Stardust", "Infinity", "Eternity", "Unity", "Achievement", "Animal", "Prestige", "Reset", "Speed", "Flux", "TimeScale" };
 
         /// <summary>Writes every game method/field whose name matches a keyword, to help configure overrides.</summary>
         public static string Dump(string folder)
