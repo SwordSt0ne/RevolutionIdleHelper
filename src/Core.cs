@@ -17,6 +17,9 @@ namespace RevolutionIdleHelper
         private MelonPreferences_Entry<string> _toggleKey;
         private MelonPreferences_Entry<double> _soulsAmount;
         private MelonPreferences_Entry<float> _speedMultiplier;
+        private MelonPreferences_Entry<float> _autoInterval;
+        private MelonPreferences_Entry<string> _editorMember, _editorValue, _customMultiplier;
+        private MelonPreferences_Entry<string> _ovCanInfinity, _ovCanEternity, _ovCanUnity;
         private MelonPreferences_Entry<string> _ovSouls, _ovSoulsFlag, _ovInfinity, _ovEternity, _ovUnity, _ovAchievements, _ovAnimals, _ovScore, _ovStardust, _ovSoulsValue, _ovIP, _ovEP;
 
         // ---------------------------------------------------------------- state
@@ -29,7 +32,18 @@ namespace RevolutionIdleHelper
         private string _status = "Ready.";
         private readonly Queue<Action> _pending = new Queue<Action>();
         private readonly Dictionary<string, MethodInfo> _cache = new Dictionary<string, MethodInfo>();
-        private Rect _panel = new Rect(20, 80, 260, 0);
+        private Rect _panel = new Rect(20, 80, 520, 0);
+
+        // auto-prestige
+        private readonly string[] _layers = { "Infinity", "Eternity", "Unity" };
+        private readonly bool[] _auto = new bool[3];
+        private float _autoTimer;
+        private readonly Dictionary<string, Func<bool>> _checks = new Dictionary<string, Func<bool>>();
+        private readonly HashSet<string> _checkSearched = new HashSet<string>();
+
+        // value editor
+        private string _editMember = "", _editValue = "", _multText = "";
+        private bool _textFieldBroken;
 
         public override void OnInitializeMelon()
         {
@@ -53,6 +67,17 @@ namespace RevolutionIdleHelper
             _ovStardust = _prefs.CreateEntry("Override_Stardust", "", description: ovHelp + " (the field/property holding Stardust)");
             _ovIP = _prefs.CreateEntry("Override_IP", "", description: ovHelp + " (the field/property holding Infinity Points)");
             _ovEP = _prefs.CreateEntry("Override_EP", "", description: ovHelp + " (the field/property holding Eternity Points)");
+
+            _autoInterval = _prefs.CreateEntry("AutoPrestigeInterval", 5f, description: "Seconds between auto-prestige attempts.");
+            _ovCanInfinity = _prefs.CreateEntry("Override_CanInfinity", "", description: "Optional 'TypeName.Member' bool check used by Auto Infinity to see if an Infinity is available.");
+            _ovCanEternity = _prefs.CreateEntry("Override_CanEternity", "", description: "Optional 'TypeName.Member' bool check used by Auto Eternity.");
+            _ovCanUnity = _prefs.CreateEntry("Override_CanUnity", "", description: "Optional 'TypeName.Member' bool check used by Auto Unity.");
+            _editorMember = _prefs.CreateEntry("EditorMember", "", description: "Value editor: the 'TypeName.MemberName' last used (also used if the game can't show text boxes).");
+            _editorValue = _prefs.CreateEntry("EditorValue", "", description: "Value editor: the value to set (used if the game can't show text boxes).");
+            _customMultiplier = _prefs.CreateEntry("CustomMultiplier", "", description: "Factor for the Score/Stardust/IP/EP buttons, e.g. 1e6. Blank = defaults (x1,000 Score, x10 the rest).");
+            _multText = _customMultiplier.Value;
+            _editMember = _editorMember.Value;
+            _editValue = _editorValue.Value;
 
             if (!Enum.TryParse(_toggleKey.Value, true, out _key)) _key = KeyCode.F8;
             LoggerInstance.Msg($"Loaded. Press {_key} to toggle the panel.");
@@ -82,6 +107,59 @@ namespace RevolutionIdleHelper
             }
 
             ApplySpeed();
+            AutoPrestige();
+        }
+
+        // ---------------------------------------------------------------- auto-prestige
+
+        private void AutoPrestige()
+        {
+            if (!_auto[0] && !_auto[1] && !_auto[2]) { _autoTimer = 0f; return; }
+            _autoTimer += Time.unscaledDeltaTime; // real seconds, unaffected by the speed-up
+            if (_autoTimer < Mathf.Max(0.5f, _autoInterval.Value)) return;
+            _autoTimer = 0f;
+
+            // Highest layer first: an Eternity also covers what an Infinity would have done.
+            for (int i = _layers.Length - 1; i >= 0; i--)
+            {
+                if (!_auto[i]) continue;
+                var layer = _layers[i];
+                try
+                {
+                    var check = GetCheck(layer);
+                    if (check != null && !check()) continue; // not available yet
+                    RunReset(layer, ResetOverride(layer));
+                    _status = $"Auto {layer}: reset done" + (check == null ? " (no availability check found; resetting on the timer)." : ".");
+                    return; // one reset per tick
+                }
+                catch (Exception e)
+                {
+                    var inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                    _auto[i] = false;
+                    _status = $"Auto {layer} turned off: {inner.Message}";
+                    LoggerInstance.Error(inner.ToString());
+                }
+            }
+        }
+
+        private string ResetOverride(string layer) =>
+            layer == "Infinity" ? _ovInfinity.Value : layer == "Eternity" ? _ovEternity.Value : _ovUnity.Value;
+
+        private Func<bool> GetCheck(string layer)
+        {
+            if (_checkSearched.Contains(layer)) return _checks.TryGetValue(layer, out var c) ? c : null;
+            _checkSearched.Add(layer);
+            var ov = layer == "Infinity" ? _ovCanInfinity.Value : layer == "Eternity" ? _ovCanEternity.Value : _ovCanUnity.Value;
+            var names = new[]
+            {
+                "Can" + layer, "Can" + layer + "Reset", "CanReset" + layer, "CanDo" + layer, "CanReach" + layer, "CanPerform" + layer,
+                "CanGo" + layer, "Can" + layer + "Now", layer + "Available", "Is" + layer + "Available", "Is" + layer + "Ready",
+                layer + "Ready", "Can" + layer + "Prestige", "CanPrestige" + layer,
+            };
+            var check = GameBridge.FindBoolCheck(ov, names, new[] { layer, "Prestige", "Reset", "Manager" });
+            if (check == null) LoggerInstance.Warning($"Auto {layer}: no availability check found, so it will reset every {_autoInterval.Value:0.#}s. Set Override_Can{layer} to fix.");
+            if (check != null) _checks[layer] = check;
+            return check;
         }
 
         private void ApplySpeed()
@@ -113,17 +191,16 @@ namespace RevolutionIdleHelper
                 return;
             }
 
-            const float pad = 8f, bh = 26f, gap = 4f;
-            float w = _panel.width - pad * 2;
-            int buttons = 15;
-            _panel.height = 28 + buttons * (bh + gap) + 50;
-
+            const float pad = 8f, bh = 26f, gap = 4f, rows = 12;
+            float colW = (_panel.width - pad * 3) / 2f;
+            _panel.height = 28 + rows * (bh + gap) + 56;
             GUI.Box(_panel, "Revolution Idle Helper");
-            float x = _panel.x + pad, y = _panel.y + 24;
 
+            // ---- left column: one-shot actions
+            float x = _panel.x + pad, y = _panel.y + 24;
             bool Btn(string label)
             {
-                var r = new Rect(x, y, w, bh);
+                var r = new Rect(x, y, colW, bh);
                 y += bh + gap;
                 return GUI.Button(r, label);
             }
@@ -135,24 +212,137 @@ namespace RevolutionIdleHelper
             if (Btn("Reach Unity")) _pending.Enqueue(() => RunReset("Unity", _ovUnity.Value));
             if (Btn("Unlock All Achievements")) _pending.Enqueue(UnlockAchievements);
             if (Btn("Buy All Animals")) _pending.Enqueue(BuyAllAnimals);
-            if (Btn("x1,000 Score")) _pending.Enqueue(() => Multiply("Score", _ovScore.Value, "score",
-                new[] { "score", "currentScore", "playerScore", "scoreAmount", "scoreValue" }, 1000d));
-            if (Btn("x10 Stardust")) _pending.Enqueue(() => Multiply("Stardust", _ovStardust.Value, "stardust",
-                new[] { "stardust", "currentStardust", "stardustAmount", "stardustValue", "starDust" }, 10d));
-            if (Btn("x10 IP")) _pending.Enqueue(() => Multiply("IP", _ovIP.Value, "infinityPoint",
-                new[] { "infinityPoints", "infinityPoint", "ip", "currentIP", "currentInfinityPoints", "infPoints", "infinityPts" }, 10d));
-            if (Btn("x10 EP")) _pending.Enqueue(() => Multiply("EP", _ovEP.Value, "eternityPoint",
-                new[] { "eternityPoints", "eternityPoint", "ep", "currentEP", "currentEternityPoints", "eterPoints", "eternityPts" }, 10d));
+            double fScore = Factor(1000d), fOther = Factor(10d);
+            if (Btn($"x{FormatFactor(fScore)} Score")) _pending.Enqueue(() => Multiply("Score", _ovScore.Value, "score",
+                new[] { "score", "currentScore", "playerScore", "scoreAmount", "scoreValue" }, fScore));
+            if (Btn($"x{FormatFactor(fOther)} Stardust")) _pending.Enqueue(() => Multiply("Stardust", _ovStardust.Value, "stardust",
+                new[] { "stardust", "currentStardust", "stardustAmount", "stardustValue", "starDust" }, fOther));
+            if (Btn($"x{FormatFactor(fOther)} IP")) _pending.Enqueue(() => Multiply("IP", _ovIP.Value, "infinityPoint",
+                new[] { "infinityPoints", "infinityPoint", "ip", "currentIP", "currentInfinityPoints", "infPoints", "infinityPts" }, fOther));
+            if (Btn($"x{FormatFactor(fOther)} EP")) _pending.Enqueue(() => Multiply("EP", _ovEP.Value, "eternityPoint",
+                new[] { "eternityPoints", "eternityPoint", "ep", "currentEP", "currentEternityPoints", "eterPoints", "eternityPts" }, fOther));
+            var last = GameBridge.LastChange;
+            if (Btn(last == null ? "Undo (nothing to undo)" : "Undo " + last.Name))
+                _pending.Enqueue(() => { var r = GameBridge.Undo(); _status = "Undone: " + r; LoggerInstance.Msg("Undo " + r); });
+
+            float bottom = y;
+
+            // ---- right column: toggles, value editor, misc
+            x = _panel.x + pad * 2 + colW;
+            y = _panel.y + 24;
+
             if (Btn(_speedOn ? $"Speed x{_speedMultiplier.Value:0.##}: ON" : $"Speed x{_speedMultiplier.Value:0.##}: OFF"))
             {
                 _speedOn = !_speedOn;
                 _status = _speedOn ? $"Speed x{_speedMultiplier.Value:0.##} on (stacks with Time Flux)." : "Speed back to normal.";
             }
+            for (int i = 0; i < _layers.Length; i++)
+            {
+                if (Btn($"Auto {_layers[i]} (every {_autoInterval.Value:0.#}s): " + (_auto[i] ? "ON" : "OFF")))
+                {
+                    _auto[i] = !_auto[i];
+                    _status = $"Auto {_layers[i]} " + (_auto[i] ? "on." : "off.");
+                }
+            }
+
+            // custom multiplier: blank = button defaults
+            float halfW = (colW - gap) / 2f;
+            GUI.Label(new Rect(x, y, halfW, bh), "Multiplier (blank=default):");
+            if (!_textFieldBroken)
+            {
+                try
+                {
+                    var t = GUI.TextField(new Rect(x + halfW + gap, y, halfW, bh - 2), _multText ?? "");
+                    if (t != _multText) { _multText = t; _customMultiplier.Value = t; }
+                }
+                catch (Exception) { _textFieldBroken = true; }
+            }
+            else GUI.Label(new Rect(x + halfW + gap, y, halfW, bh), (_customMultiplier.Value == "" ? "default" : _customMultiplier.Value) + " (cfg)");
+            y += bh + gap;
+
+            GUI.Label(new Rect(x, y, colW, bh), "Value editor (TypeName.Member, value):");
+            y += bh;
+            if (!_textFieldBroken)
+            {
+                try
+                {
+                    _editMember = GUI.TextField(new Rect(x, y, colW, bh - 2), _editMember ?? "");
+                    _editValue = GUI.TextField(new Rect(x, y + bh, colW, bh - 2), _editValue ?? "");
+                }
+                catch (Exception e)
+                {
+                    // Some IL2CPP builds strip IMGUI text fields; fall back to the config file.
+                    _textFieldBroken = true;
+                    LoggerInstance.Warning("Text boxes unavailable (" + e.Message + "); the value editor will use EditorMember/EditorValue from MelonPreferences.cfg.");
+                }
+            }
+            if (_textFieldBroken)
+            {
+                GUI.Label(new Rect(x, y, colW, bh), "Member: " + _editorMember.Value);
+                GUI.Label(new Rect(x, y + bh, colW, bh), "Value: " + _editorValue.Value + "  (edit in cfg)");
+            }
+            y += bh * 2 + gap;
+
+            float half = (colW - gap) / 2f;
+            if (GUI.Button(new Rect(x, y, half, bh), "Read")) _pending.Enqueue(EditorRead);
+            if (GUI.Button(new Rect(x + half + gap, y, half, bh), "Set")) _pending.Enqueue(EditorSet);
+            y += bh + gap;
+
             if (Btn("Dump game members")) _pending.Enqueue(() => _status = "Wrote " + GameBridge.Dump(MelonEnvironment.UserDataDirectory));
             if (Btn("Hide panel (" + _key + ")")) _showPanel = false;
 
-            y += gap;
-            GUI.Label(new Rect(x, y, w, 46), _status);
+            y = Mathf.Max(y, bottom) + gap;
+            GUI.Label(new Rect(_panel.x + pad, y, _panel.width - pad * 2, 50), _status);
+        }
+
+        // ---------------------------------------------------------------- custom multiplier
+
+        /// <summary>The typed multiplier if it is a valid positive number, otherwise the button's default.</summary>
+        private double Factor(double fallback)
+        {
+            var text = (_textFieldBroken ? _customMultiplier.Value : _multText) ?? "";
+            text = text.Trim().TrimStart('x', 'X').Replace(",", "").Replace("_", "");
+            return double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f)
+                   && f > 0 && !double.IsInfinity(f) ? f : fallback;
+        }
+
+        private static string FormatFactor(double f) =>
+            f >= 1e6 ? f.ToString("0.##e0", System.Globalization.CultureInfo.InvariantCulture)
+                     : f.ToString("#,0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+        // ---------------------------------------------------------------- value editor
+
+        private void SyncEditor()
+        {
+            if (_textFieldBroken)
+            {
+                MelonPreferences.Load(); // pick up edits made to the cfg file while the game runs
+                _customMultiplier = _prefs.CreateEntry("CustomMultiplier", "", description: "Factor for the Score/Stardust/IP/EP buttons, e.g. 1e6. Blank = defaults (x1,000 Score, x10 the rest).");
+            _multText = _customMultiplier.Value;
+            _editMember = _editorMember.Value;
+                _editValue = _editorValue.Value;
+            }
+            else if (_editorMember.Value != _editMember)
+            {
+                _editorMember.Value = _editMember; // remember the member for next time
+                MelonPreferences.Save();
+            }
+        }
+
+        private void EditorRead()
+        {
+            SyncEditor();
+            var v = GameBridge.ReadMember(_editMember);
+            if (!_textFieldBroken) _editValue = v;
+            _status = $"{_editMember} = {v}";
+        }
+
+        private void EditorSet()
+        {
+            SyncEditor();
+            var r = GameBridge.WriteMember(_editMember, _editValue);
+            _status = "Set " + r;
+            LoggerInstance.Msg("Value editor: " + r);
         }
 
         // ---------------------------------------------------------------- actions
@@ -192,7 +382,8 @@ namespace RevolutionIdleHelper
         {
             double amount = _soulsAmount.Value;
             const GameBridge.Op add = GameBridge.Op.Add;
-            string before = GameBridge.ReadResource(_ovSoulsValue.Value, "soul", SoulNames, ResourceTypeHints, add);
+            var snapshot = GameBridge.SnapshotResource(_ovSoulsValue.Value, "soul", SoulNames, ResourceTypeHints, add);
+            string before = snapshot?.BeforeText;
 
             // 1. The game's own debug function.
             MethodInfo debug = null;
@@ -211,6 +402,7 @@ namespace RevolutionIdleHelper
             string after = GameBridge.ReadResource(_ovSoulsValue.Value, "soul", SoulNames, ResourceTypeHints, add);
             if (debugError == null && before != null && after != null && before != after)
             {
+                GameBridge.LastChange = snapshot;
                 _status = "Added souls via the debug function.";
                 LoggerInstance.Msg($"Souls {before} -> {after} via {GameBridge.Describe(debug)}");
                 return;
@@ -281,8 +473,8 @@ namespace RevolutionIdleHelper
             var result = GameBridge.MultiplyResource(ov, keyword, exactNames, ResourceTypeHints, factor);
             if (result == null)
                 throw new MissingFieldException($"{label}: no matching value found (is a save loaded?). Use 'Dump game members' and set Override_{label}.");
-            _status = $"{label} x{factor:#,0}.";
-            LoggerInstance.Msg($"{label} x{factor:#,0}: {result}");
+            _status = $"{label} x{FormatFactor(factor)}.";
+            LoggerInstance.Msg($"{label} x{FormatFactor(factor)}: {result}");
         }
 
         private void BuyAllAnimals()

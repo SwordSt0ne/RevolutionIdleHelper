@@ -375,9 +375,22 @@ namespace RevolutionIdleHelper
             foreach (var (m, inst) in LiveResources(overrideSpec, keyword, exactNames, typeHints, op))
             {
                 var before = GetValue(m, inst);
+                var beforeText = ToText(before);
                 if (!TryApply(before, MemberType(m), op, amount, out var after)) continue;
                 SetValue(m, inst, after);
-                return $"{Describe(m)}: {before} -> {GetValue(m, inst)}";
+                LastChange = new Change(m, inst, before, beforeText);
+                return $"{Describe(m)}: {beforeText} -> {ToText(GetValue(m, inst))}";
+            }
+            return null;
+        }
+
+        /// <summary>Records the current value of the resource ModifyResource would change, without changing it.</summary>
+        public static Change SnapshotResource(string overrideSpec, string keyword, string[] exactNames, string[] typeHints, Op op)
+        {
+            foreach (var (m, inst) in LiveResources(overrideSpec, keyword, exactNames, typeHints, op))
+            {
+                var v = GetValue(m, inst);
+                return new Change(m, inst, v, ToText(v));
             }
             return null;
         }
@@ -489,6 +502,184 @@ namespace RevolutionIdleHelper
             }
             return false;
         }
+
+        // ------------------------------------------------------------------ undo
+
+        /// <summary>A value as it was before the mod changed it.</summary>
+        public sealed class Change
+        {
+            public readonly MemberInfo Member;
+            public readonly object Instance;
+            public readonly object Before;
+            public readonly string BeforeText;
+
+            public Change(MemberInfo member, object instance, object before, string beforeText)
+            {
+                Member = member; Instance = instance; BeforeText = beforeText;
+                // Reference-type numbers (e.g. IL2CPP big-number classes) may be changed in place by the game,
+                // so keep a copy built from the text when the type can parse it.
+                Before = CopyValue(MemberType(member), before, beforeText);
+            }
+
+            public string Name => Member.DeclaringType.Name + "." + Member.Name;
+        }
+
+        /// <summary>The most recent value change made by the mod (multiply, add, or editor set).</summary>
+        public static Change LastChange;
+
+        /// <summary>Puts the last changed value back. Returns "Member: now -> restored".</summary>
+        public static string Undo()
+        {
+            var c = LastChange ?? throw new InvalidOperationException("Nothing to undo.");
+            var now = ToText(GetValue(c.Member, c.Instance));
+            SetValue(c.Member, c.Instance, c.Before);
+            LastChange = null;
+            return $"{c.Name}: {now} -> {ToText(GetValue(c.Member, c.Instance))}";
+        }
+
+        private static object CopyValue(Type t, object v, string text)
+        {
+            if (v == null || t.IsValueType || t == typeof(string)) return v; // boxed copies are already independent
+            try { var parsed = ParseValue(t, text); if (parsed != null) return parsed; } catch { }
+            return v;
+        }
+
+        // ------------------------------------------------------------------ value editor
+
+        public static string ToText(object v) =>
+            v == null ? "null" : Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
+
+        /// <summary>Finds a field/property from "TypeName.MemberName" plus a live object that owns it.</summary>
+        public static (MemberInfo member, object inst) ResolveMember(string spec)
+        {
+            spec = (spec ?? "").Trim();
+            int dot = spec.LastIndexOf('.');
+            if (dot <= 0) throw new ArgumentException("Enter the member as TypeName.MemberName, e.g. PlayerData.souls (see 'Dump game members').");
+            var type = FindType(spec.Substring(0, dot)) ?? throw new ArgumentException($"Type '{spec.Substring(0, dot)}' not found.");
+            var name = spec.Substring(dot + 1);
+            var member = SafeMembersFlat(type).FirstOrDefault(m => m.Name == name)
+                         ?? SafeMembersFlat(type).FirstOrDefault(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                         ?? throw new ArgumentException($"'{type.Name}' has no field or property '{name}'.");
+            bool isStatic = member is FieldInfo f ? f.IsStatic : (((PropertyInfo)member).GetGetMethod(true)?.IsStatic ?? false);
+            object inst = null;
+            if (!isStatic)
+            {
+                inst = FindInstance(type);
+                if (inst == null) throw new InvalidOperationException($"No live {type.Name} found (is a save loaded?).");
+            }
+            return (member, inst);
+        }
+
+        private static IEnumerable<MemberInfo> SafeMembersFlat(Type t)
+        {
+            const BindingFlags f = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.FlattenHierarchy;
+            try
+            {
+                return t.GetFields(f).Cast<MemberInfo>()
+                    .Concat(t.GetProperties(f).Where(p => p.GetIndexParameters().Length == 0 && p.CanRead));
+            }
+            catch { return Enumerable.Empty<MemberInfo>(); }
+        }
+
+        public static string ReadMember(string spec)
+        {
+            var (m, inst) = ResolveMember(spec);
+            return ToText(GetValue(m, inst));
+        }
+
+        /// <summary>Sets a member from text. Numbers like 1e300 or 1,000,000 work; big-number types use their own Parse when available.</summary>
+        public static string WriteMember(string spec, string text)
+        {
+            var (m, inst) = ResolveMember(spec);
+            if (!IsWritable(m)) throw new InvalidOperationException($"{m.Name} is read-only.");
+            var t = MemberType(m);
+            var value = ParseValue(t, text) ?? throw new FormatException($"Can't turn '{text}' into a {t.Name}.");
+            var before = GetValue(m, inst);
+            LastChange = new Change(m, inst, before, ToText(before));
+            SetValue(m, inst, value);
+            return $"{m.DeclaringType.Name}.{m.Name}: {LastChange.BeforeText} -> {ToText(GetValue(m, inst))}";
+        }
+
+        private static object ParseValue(Type t, string text)
+        {
+            text = (text ?? "").Trim();
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (t == typeof(string)) return text;
+            if (t == typeof(bool)) return text == "1" || text.Equals("true", StringComparison.OrdinalIgnoreCase) || text.Equals("on", StringComparison.OrdinalIgnoreCase);
+            if (t.IsEnum) return Enum.Parse(t, text, true);
+
+            // A type's own Parse(string) handles values beyond double's range (e.g. BigDouble "1e500").
+            if (!t.IsPrimitive && t != typeof(decimal))
+            {
+                var parse = t.GetMethod("Parse", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string) }, null);
+                if (parse != null && parse.ReturnType == t)
+                {
+                    try { return parse.Invoke(null, new object[] { text }); } catch { }
+                }
+            }
+
+            if (!double.TryParse(text.Replace(",", "").Replace("_", ""), System.Globalization.NumberStyles.Float, inv, out var d))
+                return null;
+            if (t == typeof(double)) return d;
+            if (t == typeof(float)) return (float)d;
+            if (t == typeof(decimal)) return (decimal)d;
+            if (t == typeof(long)) return (long)Math.Max(Math.Min(d, long.MaxValue), long.MinValue);
+            if (t == typeof(ulong)) return (ulong)Math.Max(Math.Min(d, ulong.MaxValue), 0);
+            if (t == typeof(int)) return (int)Math.Max(Math.Min(d, int.MaxValue), int.MinValue);
+            if (t == typeof(uint)) return (uint)Math.Max(Math.Min(d, uint.MaxValue), 0);
+            if (t == typeof(short)) return (short)Math.Max(Math.Min(d, short.MaxValue), short.MinValue);
+            if (t == typeof(byte)) return (byte)Math.Max(Math.Min(d, byte.MaxValue), 0);
+            var conv = DoubleConversions(t);
+            if (conv != null) return conv.Item2.Invoke(null, new object[] { d });
+            var arg = MakeArg(t, d);
+            return arg != null && t.IsInstanceOfType(arg) && !(t.IsValueType && arg.Equals(Activator.CreateInstance(t))) ? arg : null;
+        }
+
+        // ------------------------------------------------------------------ availability checks
+
+        /// <summary>
+        /// Finds a no-argument bool method or property that says whether something is possible,
+        /// e.g. CanInfinity(). Returns null if the game has no such check.
+        /// </summary>
+        public static Func<bool> FindBoolCheck(string overrideSpec, string[] names, string[] typeHints)
+        {
+            MethodInfo getter = null;
+            if (!string.IsNullOrEmpty(overrideSpec))
+            {
+                int dot = overrideSpec.LastIndexOf('.');
+                var type = dot > 0 ? FindType(overrideSpec.Substring(0, dot)) : null;
+                var name = dot > 0 ? overrideSpec.Substring(dot + 1) : overrideSpec;
+                getter = type?.GetMethods(All).FirstOrDefault(m => (m.Name == name || m.Name == "get_" + name) && IsBoolCheck(m));
+            }
+            if (getter == null)
+            {
+                var methods = GameTypes.SelectMany(SafeMethods).Where(IsBoolCheck).ToList();
+                foreach (var n in names)
+                {
+                    getter = methods.Where(m => m.Name.Equals(n, StringComparison.OrdinalIgnoreCase) || m.Name.Equals("get_" + n, StringComparison.OrdinalIgnoreCase))
+                                    .OrderByDescending(m => typeHints.Count(h => m.DeclaringType.Name.IndexOf(h, StringComparison.OrdinalIgnoreCase) >= 0))
+                                    .FirstOrDefault();
+                    if (getter != null) break;
+                }
+            }
+            if (getter == null) return null;
+
+            var g = getter;
+            Log.Msg("Availability check: " + Describe(g));
+            return () =>
+            {
+                object target = null;
+                if (!g.IsStatic)
+                {
+                    target = FindInstance(g.DeclaringType);
+                    if (target == null) return false;
+                }
+                return (bool)g.Invoke(target, g.GetParameters().Select(p => MakeArg(p, 0)).ToArray());
+            };
+        }
+
+        private static bool IsBoolCheck(MethodInfo m) =>
+            m.ReturnType == typeof(bool) && !m.ContainsGenericParameters && m.GetParameters().All(p => p.IsOptional);
 
         // ------------------------------------------------------------------ boolean flags
 

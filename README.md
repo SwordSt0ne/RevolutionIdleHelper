@@ -15,6 +15,10 @@ A MelonLoader mod for Revolution Idle (Steam) that adds an in-game panel of help
 | x10 Stardust | Multiplies your current Stardust by 10 |
 | x10 IP | Multiplies your current Infinity Points by 10 |
 | x10 EP | Multiplies your current Eternity Points by 10 |
+| Multiplier box | Type any factor, such as `1e6` or `250`, and the four buttons above use it instead. Their labels update to match. Leave it blank to use the defaults |
+| Undo | Puts back the last value the mod changed (from Add Souls, the multiply buttons, or the value editor) |
+| Auto Infinity / Eternity / Unity | Toggles. Every `AutoPrestigeInterval` seconds (default 5, real time), each one triggers that reset if the game says it is available. If the mod can't find the game's "can I reset?" check, it resets on the timer and says so in the console. It checks the highest layer first and does one reset per tick |
+| Value editor | Type `TypeName.MemberName` from the dump file (for example `PlayerData.souls`). Press **Read** to see its value, or type a value and press **Set**. It accepts `1e300`, `1,000,000`, `true` and so on. Big-number types use the game's own parser, so values above 1e308 work if the game supports them |
 | Speed x10 | Multiplies the game's time scale by 10. It multiplies whatever the game already sets, so it stacks with Time Flux (up to 600x) |
 | Dump game members | Writes `UserData/RevolutionIdleHelper_dump.txt`, which lists the game's methods and fields for configuring overrides |
 
@@ -53,6 +57,8 @@ If a button reports that nothing was found, or the wrong method is called:
    Override_EP = "PlayerData.eternityPoints"
    ```
 
-Other settings: `ToggleKey`, `SoulsAmount` and `SpeedMultiplier`.
+Other settings: `ToggleKey`, `SoulsAmount`, `SpeedMultiplier`, `AutoPrestigeInterval` and `CustomMultiplier`. If auto-prestige picks the wrong check, use `Override_CanInfinity`, `Override_CanEternity` or `Override_CanUnity`.
+
+Some IL2CPP builds strip Unity's text boxes. If that happens, the multiplier box and the value editor show their values from `CustomMultiplier`, `EditorMember` and `EditorValue` in `MelonPreferences.cfg` instead. Edit them there; the mod re-reads the file when you press Read or Set.
 
 Back up your save before using the reset or unlock buttons.
