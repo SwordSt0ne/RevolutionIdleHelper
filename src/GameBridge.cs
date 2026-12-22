@@ -76,6 +76,7 @@ namespace RevolutionIdleHelper
             {
                 var hit = methods
                     .Where(m => m.Name.Equals(exact, StringComparison.OrdinalIgnoreCase) && Contains(m.DeclaringType.Name + m.Name, s.MustContainAll))
+                    .Where(m => !IsBlockedType(m.DeclaringType))
                     .OrderBy(m => m.GetParameters().Count(p => !p.IsOptional))
                     .ThenByDescending(m => Score(m, s))
                     .FirstOrDefault();
@@ -85,6 +86,7 @@ namespace RevolutionIdleHelper
             var best = methods
                 .Where(m => !BadPrefixes.Any(p => m.Name.StartsWith(p, StringComparison.Ordinal)))
                 .Where(m => Contains(m.DeclaringType.Name + "." + m.Name, s.MustContainAll))
+                .Where(m => !IsBlockedType(m.DeclaringType) && !IsBlockedName(m.Name))
                 .Where(m => !s.SkipUiTypes || !UiTypeWords.Any(w => m.DeclaringType.Name.IndexOf(w, StringComparison.Ordinal) >= 0))
                 .Where(m => s.MustContainAny.Length == 0 || s.MustContainAny.Any(k => m.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0))
                 .Where(m => m.GetParameters().Count(p => !p.IsOptional) <= 2)
@@ -328,6 +330,31 @@ namespace RevolutionIdleHelper
                                                           "Lifetime", "Cost", "Price", "Required", "Req", "Bonus", "Button", "Color", "Format", "Prev", "Last", "Old", "Boost", "Upgrade" };
         private static readonly string[] UiTypeWords = { "UI", "Text", "View", "Display", "Popup", "Tooltip", "Panel", "Button", "Window", "Label" };
 
+        // Never touch store/purchase/platform code: e.g. IAPManager.STEAM_SOULS_PACK_1 is a shop product id,
+        // and changing it crashes the shop.
+        private static readonly string[] BlockedTypeWords = { "IAP", "Steam", "Store", "Shop", "Purchase", "Product", "Billing", "Payment", "Iap",
+                                                              "Analytics", "Cloud", "Platform", "Leaderboard", "Localization", "Advert", "Ads" };
+        private static readonly string[] BlockedNameWords = { "Pack", "Purchase", "IAP", "Iap", "Steam", "Product", "Sku", "SKU", "Price", "Cost", "Reward",
+                                                              "Bundle", "Offer", "Key", "Url", "URL" };
+
+        private static bool IsBlockedType(Type t) =>
+            BlockedTypeWords.Any(w => t.Name.IndexOf(w, StringComparison.Ordinal) >= 0);
+
+        /// <summary>Names that look like ids or constants rather than a player's resource.</summary>
+        private static bool IsBlockedName(string name)
+        {
+            if (BlockedNameWords.Any(w => name.IndexOf(w, StringComparison.Ordinal) >= 0)) return true;
+            if (name.EndsWith("Id", StringComparison.Ordinal) || name.EndsWith("ID", StringComparison.Ordinal) || name.EndsWith("_id", StringComparison.Ordinal)) return true;
+            // CONSTANT_STYLE names (all capitals, digits and underscores)
+            bool hasLetter = false;
+            foreach (var c in name)
+            {
+                if (char.IsLower(c)) return false;
+                if (char.IsLetter(c)) hasLetter = true;
+            }
+            return hasLetter && name.Length > 2;
+        }
+
         public enum Op { Multiply, Add }
 
         /// <summary>Game fields/properties that look like they hold a resource (e.g. "souls"), best first, each with a live object.</summary>
@@ -343,16 +370,22 @@ namespace RevolutionIdleHelper
             }
             else
             {
-                var all = GameTypes.Where(t => !UiTypeWords.Any(w => t.Name.IndexOf(w, StringComparison.Ordinal) >= 0))
+                var all = GameTypes.Where(t => !UiTypeWords.Any(w => t.Name.IndexOf(w, StringComparison.Ordinal) >= 0) && !IsBlockedType(t))
                                    .SelectMany(SafeMembers)
-                                   .Where(m => IsWritable(m) && CanApply(MemberType(m), op))
+                                   .Where(m => !IsBlockedName(m.Name) && IsWritable(m) && CanApply(MemberType(m), op))
                                    .ToList();
                 int TypeScore(MemberInfo m) => -typeHints.Count(h => m.DeclaringType.Name.IndexOf(h, StringComparison.OrdinalIgnoreCase) >= 0);
                 var exact = all.Where(m => exactNames.Any(n => Strip(m.Name).Equals(n, StringComparison.OrdinalIgnoreCase)))
                                .OrderBy(m => Array.FindIndex(exactNames, n => Strip(m.Name).Equals(n, StringComparison.OrdinalIgnoreCase)))
                                .ThenBy(TypeScore);
-                var fuzzy = all.Where(m => m.Name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0
-                                           && !NotAResource.Any(w => m.Name.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0))
+                // Fuzzy matches must *start* with the keyword (soulsAmount, currentSouls), not just contain it.
+                var fuzzy = all.Where(m =>
+                                       {
+                                           var n = Strip(m.Name);
+                                           if (n.StartsWith("current", StringComparison.OrdinalIgnoreCase)) n = n.Substring(7);
+                                           return n.StartsWith(keyword, StringComparison.OrdinalIgnoreCase);
+                                       })
+                               .Where(m => !NotAResource.Any(w => m.Name.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0))
                                .OrderBy(TypeScore).ThenBy(m => m.Name.Length);
                 candidates = exact.Concat(fuzzy).Distinct();
             }
@@ -376,10 +409,19 @@ namespace RevolutionIdleHelper
             {
                 var before = GetValue(m, inst);
                 var beforeText = ToText(before);
+                var change = new Change(m, inst, before, beforeText); // copy taken before anything is changed
                 if (!TryApply(before, MemberType(m), op, amount, out var after)) continue;
                 SetValue(m, inst, after);
-                LastChange = new Change(m, inst, before, beforeText);
-                return $"{Describe(m)}: {beforeText} -> {ToText(GetValue(m, inst))}";
+                var afterText = ToText(GetValue(m, inst));
+                if (afterText == beforeText)
+                {
+                    // The write didn't stick (read-only in practice, or a copy). Put it back and try the next candidate.
+                    try { SetValue(m, inst, change.Before); } catch { }
+                    Log?.Warning($"{Describe(m)} did not change when written; skipped.");
+                    continue;
+                }
+                LastChange = change;
+                return $"{Describe(m)}: {beforeText} -> {afterText}";
             }
             return null;
         }
