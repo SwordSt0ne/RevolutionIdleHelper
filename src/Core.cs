@@ -17,7 +17,7 @@ namespace RevolutionIdleHelper
         private MelonPreferences_Entry<string> _toggleKey;
         private MelonPreferences_Entry<double> _soulsAmount;
         private MelonPreferences_Entry<float> _speedMultiplier;
-        private MelonPreferences_Entry<string> _ovSouls, _ovSoulsFlag, _ovInfinity, _ovEternity, _ovUnity, _ovAchievements, _ovAnimals, _ovScore, _ovStardust, _ovSoulsValue;
+        private MelonPreferences_Entry<string> _ovSouls, _ovSoulsFlag, _ovInfinity, _ovEternity, _ovUnity, _ovAchievements, _ovAnimals, _ovScore, _ovStardust, _ovSoulsValue, _ovIP, _ovEP;
 
         // ---------------------------------------------------------------- state
         private bool _showPanel = true;
@@ -51,6 +51,8 @@ namespace RevolutionIdleHelper
             _ovSoulsValue = _prefs.CreateEntry("Override_SoulsValue", "", description: ovHelp + " (the field/property holding Souls; used when the debug function has no effect)");
             _ovScore = _prefs.CreateEntry("Override_Score", "", description: ovHelp + " (the field/property holding Score)");
             _ovStardust = _prefs.CreateEntry("Override_Stardust", "", description: ovHelp + " (the field/property holding Stardust)");
+            _ovIP = _prefs.CreateEntry("Override_IP", "", description: ovHelp + " (the field/property holding Infinity Points)");
+            _ovEP = _prefs.CreateEntry("Override_EP", "", description: ovHelp + " (the field/property holding Eternity Points)");
 
             if (!Enum.TryParse(_toggleKey.Value, true, out _key)) _key = KeyCode.F8;
             LoggerInstance.Msg($"Loaded. Press {_key} to toggle the panel.");
@@ -113,7 +115,7 @@ namespace RevolutionIdleHelper
 
             const float pad = 8f, bh = 26f, gap = 4f;
             float w = _panel.width - pad * 2;
-            int buttons = 13;
+            int buttons = 15;
             _panel.height = 28 + buttons * (bh + gap) + 50;
 
             GUI.Box(_panel, "Revolution Idle Helper");
@@ -133,10 +135,14 @@ namespace RevolutionIdleHelper
             if (Btn("Reach Unity")) _pending.Enqueue(() => RunReset("Unity", _ovUnity.Value));
             if (Btn("Unlock All Achievements")) _pending.Enqueue(UnlockAchievements);
             if (Btn("Buy All Animals")) _pending.Enqueue(BuyAllAnimals);
-            if (Btn("x10 Score")) _pending.Enqueue(() => Multiply("Score", _ovScore.Value, "score",
-                new[] { "score", "currentScore", "playerScore", "scoreAmount", "scoreValue" }));
+            if (Btn("x1,000 Score")) _pending.Enqueue(() => Multiply("Score", _ovScore.Value, "score",
+                new[] { "score", "currentScore", "playerScore", "scoreAmount", "scoreValue" }, 1000d));
             if (Btn("x10 Stardust")) _pending.Enqueue(() => Multiply("Stardust", _ovStardust.Value, "stardust",
-                new[] { "stardust", "currentStardust", "stardustAmount", "stardustValue", "starDust" }));
+                new[] { "stardust", "currentStardust", "stardustAmount", "stardustValue", "starDust" }, 10d));
+            if (Btn("x10 IP")) _pending.Enqueue(() => Multiply("IP", _ovIP.Value, "infinityPoint",
+                new[] { "infinityPoints", "infinityPoint", "ip", "currentIP", "currentInfinityPoints", "infPoints", "infinityPts" }, 10d));
+            if (Btn("x10 EP")) _pending.Enqueue(() => Multiply("EP", _ovEP.Value, "eternityPoint",
+                new[] { "eternityPoints", "eternityPoint", "ep", "currentEP", "currentEternityPoints", "eterPoints", "eternityPts" }, 10d));
             if (Btn(_speedOn ? $"Speed x{_speedMultiplier.Value:0.##}: ON" : $"Speed x{_speedMultiplier.Value:0.##}: OFF"))
             {
                 _speedOn = !_speedOn;
@@ -270,13 +276,13 @@ namespace RevolutionIdleHelper
 
         private static readonly string[] ResourceTypeHints = { "Player", "Save", "Data", "Game", "Manager", "Currency", "Resource", "Stats" };
 
-        private void Multiply(string label, string ov, string keyword, string[] exactNames)
+        private void Multiply(string label, string ov, string keyword, string[] exactNames, double factor)
         {
-            var result = GameBridge.MultiplyResource(ov, keyword, exactNames, ResourceTypeHints, 10d);
+            var result = GameBridge.MultiplyResource(ov, keyword, exactNames, ResourceTypeHints, factor);
             if (result == null)
                 throw new MissingFieldException($"{label}: no matching value found (is a save loaded?). Use 'Dump game members' and set Override_{label}.");
-            _status = $"{label} x10.";
-            LoggerInstance.Msg($"{label} x10: {result}");
+            _status = $"{label} x{factor:#,0}.";
+            LoggerInstance.Msg($"{label} x{factor:#,0}: {result}");
         }
 
         private void BuyAllAnimals()

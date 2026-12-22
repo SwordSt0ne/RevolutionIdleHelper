@@ -545,7 +545,7 @@ namespace RevolutionIdleHelper
 
         // ------------------------------------------------------------------ diagnostics
 
-        private static readonly string[] DumpKeywords = { "Debug", "Cheat", "Soul", "Score", "Stardust", "Infinity", "Eternity", "Unity", "Achievement", "Animal", "Prestige", "Reset", "Speed", "Flux", "TimeScale" };
+        private static readonly string[] DumpKeywords = { "Debug", "Cheat", "Soul", "Score", "Stardust", "Point", "Infinity", "Eternity", "Unity", "Achievement", "Animal", "Prestige", "Reset", "Speed", "Flux", "TimeScale" };
 
         /// <summary>Writes every game method/field whose name matches a keyword, to help configure overrides.</summary>
         public static string Dump(string folder)
