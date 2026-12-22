@@ -2,6 +2,10 @@
 
 A MelonLoader mod for Revolution Idle (Steam) that adds an in-game panel of helper buttons.
 
+![Panel preview](docs/panel-preview.png)
+
+*Mockup built with the panel's exact colours and layout. The in-game font may differ slightly.*
+
 | Button | What it does |
 |---|---|
 | Add 500M Souls | Calls the game's debug souls function. If that function is missing or doesn't change your souls, it adds the amount to your souls directly. The amount is set by `SoulsAmount` |
@@ -22,7 +26,7 @@ A MelonLoader mod for Revolution Idle (Steam) that adds an in-game panel of help
 | Speed x10 | Multiplies the game's time scale by 10. It multiplies whatever the game already sets, so it stacks with Time Flux (up to 600x) |
 | Dump game members | Writes `UserData/RevolutionIdleHelper_dump.txt`, which lists the game's methods and fields for configuring overrides |
 
-Press **F8** to show or hide the panel. When the panel is hidden, a small **RI+** button stays in the top-left corner.
+Press **F8** or the **×** button to hide the panel. When it's hidden, a small **RI Helper** button stays in the top-left corner. Drag the title bar to move the panel; its position is remembered. The **–** button collapses it to just the title bar. The panel scales with your screen height automatically, or you can set `UiScale` yourself (1 = 1080p size).
 
 ## Install (prebuilt)
 
@@ -57,7 +61,7 @@ If a button reports that nothing was found, or the wrong method is called:
    Override_EP = "PlayerData.eternityPoints"
    ```
 
-Other settings: `ToggleKey`, `SoulsAmount`, `SpeedMultiplier`, `AutoPrestigeInterval` and `CustomMultiplier`. If auto-prestige picks the wrong check, use `Override_CanInfinity`, `Override_CanEternity` or `Override_CanUnity`.
+Other settings: `UiScale`, `ToggleKey`, `SoulsAmount`, `SpeedMultiplier`, `AutoPrestigeInterval` and `CustomMultiplier`. If auto-prestige picks the wrong check, use `Override_CanInfinity`, `Override_CanEternity` or `Override_CanUnity`.
 
 Some IL2CPP builds strip Unity's text boxes. If that happens, the multiplier box and the value editor show their values from `CustomMultiplier`, `EditorMember` and `EditorValue` in `MelonPreferences.cfg` instead. Edit them there; the mod re-reads the file when you press Read or Set.
 

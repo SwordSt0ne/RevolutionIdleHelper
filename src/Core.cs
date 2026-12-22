@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace RevolutionIdleHelper
 {
-    public class Core : MelonMod
+    public partial class Core : MelonMod
     {
         // ---------------------------------------------------------------- preferences
         private MelonPreferences_Category _prefs;
@@ -32,7 +32,6 @@ namespace RevolutionIdleHelper
         private string _status = "Ready.";
         private readonly Queue<Action> _pending = new Queue<Action>();
         private readonly Dictionary<string, MethodInfo> _cache = new Dictionary<string, MethodInfo>();
-        private Rect _panel = new Rect(20, 80, 520, 0);
 
         // auto-prestige
         private readonly string[] _layers = { "Infinity", "Eternity", "Unity" };
@@ -182,118 +181,6 @@ namespace RevolutionIdleHelper
         }
 
         // ---------------------------------------------------------------- GUI
-
-        public override void OnGUI()
-        {
-            if (!_showPanel)
-            {
-                if (GUI.Button(new Rect(10, 10, 60, 24), "RI+")) _showPanel = true;
-                return;
-            }
-
-            const float pad = 8f, bh = 26f, gap = 4f, rows = 12;
-            float colW = (_panel.width - pad * 3) / 2f;
-            _panel.height = 28 + rows * (bh + gap) + 56;
-            GUI.Box(_panel, "Revolution Idle Helper");
-
-            // ---- left column: one-shot actions
-            float x = _panel.x + pad, y = _panel.y + 24;
-            bool Btn(string label)
-            {
-                var r = new Rect(x, y, colW, bh);
-                y += bh + gap;
-                return GUI.Button(r, label);
-            }
-
-            if (Btn("Add 500M Souls")) _pending.Enqueue(AddSouls);
-            if (Btn("Reset Souls Flag")) _pending.Enqueue(ResetSoulsFlag);
-            if (Btn("Reach Infinity")) _pending.Enqueue(() => RunReset("Infinity", _ovInfinity.Value));
-            if (Btn("Reach Eternity")) _pending.Enqueue(() => RunReset("Eternity", _ovEternity.Value));
-            if (Btn("Reach Unity")) _pending.Enqueue(() => RunReset("Unity", _ovUnity.Value));
-            if (Btn("Unlock All Achievements")) _pending.Enqueue(UnlockAchievements);
-            if (Btn("Buy All Animals")) _pending.Enqueue(BuyAllAnimals);
-            double fScore = Factor(1000d), fOther = Factor(10d);
-            if (Btn($"x{FormatFactor(fScore)} Score")) _pending.Enqueue(() => Multiply("Score", _ovScore.Value, "score",
-                new[] { "score", "currentScore", "playerScore", "scoreAmount", "scoreValue" }, fScore));
-            if (Btn($"x{FormatFactor(fOther)} Stardust")) _pending.Enqueue(() => Multiply("Stardust", _ovStardust.Value, "stardust",
-                new[] { "stardust", "currentStardust", "stardustAmount", "stardustValue", "starDust" }, fOther));
-            if (Btn($"x{FormatFactor(fOther)} IP")) _pending.Enqueue(() => Multiply("IP", _ovIP.Value, "infinityPoint",
-                new[] { "infinityPoints", "infinityPoint", "ip", "currentIP", "currentInfinityPoints", "infPoints", "infinityPts" }, fOther));
-            if (Btn($"x{FormatFactor(fOther)} EP")) _pending.Enqueue(() => Multiply("EP", _ovEP.Value, "eternityPoint",
-                new[] { "eternityPoints", "eternityPoint", "ep", "currentEP", "currentEternityPoints", "eterPoints", "eternityPts" }, fOther));
-            var last = GameBridge.LastChange;
-            if (Btn(last == null ? "Undo (nothing to undo)" : "Undo " + last.Name))
-                _pending.Enqueue(() => { var r = GameBridge.Undo(); _status = "Undone: " + r; LoggerInstance.Msg("Undo " + r); });
-
-            float bottom = y;
-
-            // ---- right column: toggles, value editor, misc
-            x = _panel.x + pad * 2 + colW;
-            y = _panel.y + 24;
-
-            if (Btn(_speedOn ? $"Speed x{_speedMultiplier.Value:0.##}: ON" : $"Speed x{_speedMultiplier.Value:0.##}: OFF"))
-            {
-                _speedOn = !_speedOn;
-                _status = _speedOn ? $"Speed x{_speedMultiplier.Value:0.##} on (stacks with Time Flux)." : "Speed back to normal.";
-            }
-            for (int i = 0; i < _layers.Length; i++)
-            {
-                if (Btn($"Auto {_layers[i]} (every {_autoInterval.Value:0.#}s): " + (_auto[i] ? "ON" : "OFF")))
-                {
-                    _auto[i] = !_auto[i];
-                    _status = $"Auto {_layers[i]} " + (_auto[i] ? "on." : "off.");
-                }
-            }
-
-            // custom multiplier: blank = button defaults
-            float halfW = (colW - gap) / 2f;
-            GUI.Label(new Rect(x, y, halfW, bh), "Multiplier (blank=default):");
-            if (!_textFieldBroken)
-            {
-                try
-                {
-                    var t = GUI.TextField(new Rect(x + halfW + gap, y, halfW, bh - 2), _multText ?? "");
-                    if (t != _multText) { _multText = t; _customMultiplier.Value = t; }
-                }
-                catch (Exception) { _textFieldBroken = true; }
-            }
-            else GUI.Label(new Rect(x + halfW + gap, y, halfW, bh), (_customMultiplier.Value == "" ? "default" : _customMultiplier.Value) + " (cfg)");
-            y += bh + gap;
-
-            GUI.Label(new Rect(x, y, colW, bh), "Value editor (TypeName.Member, value):");
-            y += bh;
-            if (!_textFieldBroken)
-            {
-                try
-                {
-                    _editMember = GUI.TextField(new Rect(x, y, colW, bh - 2), _editMember ?? "");
-                    _editValue = GUI.TextField(new Rect(x, y + bh, colW, bh - 2), _editValue ?? "");
-                }
-                catch (Exception e)
-                {
-                    // Some IL2CPP builds strip IMGUI text fields; fall back to the config file.
-                    _textFieldBroken = true;
-                    LoggerInstance.Warning("Text boxes unavailable (" + e.Message + "); the value editor will use EditorMember/EditorValue from MelonPreferences.cfg.");
-                }
-            }
-            if (_textFieldBroken)
-            {
-                GUI.Label(new Rect(x, y, colW, bh), "Member: " + _editorMember.Value);
-                GUI.Label(new Rect(x, y + bh, colW, bh), "Value: " + _editorValue.Value + "  (edit in cfg)");
-            }
-            y += bh * 2 + gap;
-
-            float half = (colW - gap) / 2f;
-            if (GUI.Button(new Rect(x, y, half, bh), "Read")) _pending.Enqueue(EditorRead);
-            if (GUI.Button(new Rect(x + half + gap, y, half, bh), "Set")) _pending.Enqueue(EditorSet);
-            y += bh + gap;
-
-            if (Btn("Dump game members")) _pending.Enqueue(() => _status = "Wrote " + GameBridge.Dump(MelonEnvironment.UserDataDirectory));
-            if (Btn("Hide panel (" + _key + ")")) _showPanel = false;
-
-            y = Mathf.Max(y, bottom) + gap;
-            GUI.Label(new Rect(_panel.x + pad, y, _panel.width - pad * 2, 50), _status);
-        }
 
         // ---------------------------------------------------------------- custom multiplier
 
