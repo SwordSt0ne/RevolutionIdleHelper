@@ -28,7 +28,7 @@ namespace RevolutionIdleHelper
         private float _gameTimeScale = 1f;   // what the game itself wants (e.g. Time Flux)
         private float _lastAppliedScale = -1f;
         private KeyCode _key = KeyCode.F8;
-        private bool _legacyInputBroken;
+        private bool _legacyInputBroken, _speedBroken;
         private string _status = "Ready.";
         private readonly Queue<Action> _pending = new Queue<Action>();
         private readonly Dictionary<string, MethodInfo> _cache = new Dictionary<string, MethodInfo>();
@@ -36,7 +36,7 @@ namespace RevolutionIdleHelper
         // auto-prestige
         private readonly string[] _layers = { "Infinity", "Eternity", "Unity" };
         private readonly bool[] _auto = new bool[3];
-        private float _autoTimer;
+        private readonly System.Diagnostics.Stopwatch _autoClock = new System.Diagnostics.Stopwatch();
         private readonly Dictionary<string, Func<bool>> _checks = new Dictionary<string, Func<bool>>();
         private readonly HashSet<string> _checkSearched = new HashSet<string>();
 
@@ -88,7 +88,7 @@ namespace RevolutionIdleHelper
         {
             if (!_legacyInputBroken)
             {
-                try { if (Input.GetKeyDown(_key)) _showPanel = !_showPanel; }
+                try { if (U_KeyDown(_key)) _showPanel = !_showPanel; }
                 catch (Exception) { _legacyInputBroken = true; } // game uses only the new Input System; use the on-screen button instead
             }
 
@@ -105,18 +105,24 @@ namespace RevolutionIdleHelper
                 }
             }
 
-            ApplySpeed();
-            AutoPrestige();
+            if (!_speedBroken)
+            {
+                try { ApplySpeed(); }
+                catch (Exception e) { _speedBroken = true; _speedOn = false; _status = "Error: speed control unavailable (" + e.Message + ")"; LoggerInstance.Error(e.ToString()); }
+            }
+            try { AutoPrestige(); }
+            catch (Exception e) { Array.Clear(_auto, 0, _auto.Length); _status = "Error: auto prestige stopped (" + e.Message + ")"; LoggerInstance.Error(e.ToString()); }
         }
 
         // ---------------------------------------------------------------- auto-prestige
 
         private void AutoPrestige()
         {
-            if (!_auto[0] && !_auto[1] && !_auto[2]) { _autoTimer = 0f; return; }
-            _autoTimer += Time.unscaledDeltaTime; // real seconds, unaffected by the speed-up
-            if (_autoTimer < Mathf.Max(0.5f, _autoInterval.Value)) return;
-            _autoTimer = 0f;
+            if (!_auto[0] && !_auto[1] && !_auto[2]) { _autoClock.Reset(); return; }
+            // Real seconds, unaffected by the speed-up (a Stopwatch needs no Unity API).
+            if (!_autoClock.IsRunning) _autoClock.Start();
+            if (_autoClock.Elapsed.TotalSeconds < Math.Max(0.5f, _autoInterval.Value)) return;
+            _autoClock.Restart();
 
             // Highest layer first: an Eternity also covers what an Infinity would have done.
             for (int i = _layers.Length - 1; i >= 0; i--)
@@ -161,21 +167,26 @@ namespace RevolutionIdleHelper
             return check;
         }
 
+        // Unity calls kept in their own methods (see the note in Ui.cs about stripped IL2CPP methods).
+        private static bool U_KeyDown(KeyCode k) => Input.GetKeyDown(k);
+        private static float U_GetTimeScale() => Time.timeScale;
+        private static void U_SetTimeScale(float v) => Time.timeScale = v;
+
         private void ApplySpeed()
         {
-            float current = Time.timeScale;
+            float current = U_GetTimeScale();
             // If the game changed timeScale since we last touched it (e.g. Time Flux, pause), remember its value.
             if (Math.Abs(current - _lastAppliedScale) > 0.0001f) _gameTimeScale = current;
 
             if (_speedOn)
             {
-                float target = _gameTimeScale * Mathf.Max(0.01f, _speedMultiplier.Value);
-                if (Math.Abs(current - target) > 0.0001f) Time.timeScale = target;
+                float target = _gameTimeScale * Math.Max(0.01f, _speedMultiplier.Value);
+                if (Math.Abs(current - target) > 0.0001f) U_SetTimeScale(target);
                 _lastAppliedScale = target;
             }
             else if (_lastAppliedScale >= 0f)
             {
-                Time.timeScale = _gameTimeScale; // hand control back to the game
+                U_SetTimeScale(_gameTimeScale); // hand control back to the game
                 _lastAppliedScale = -1f;
             }
         }

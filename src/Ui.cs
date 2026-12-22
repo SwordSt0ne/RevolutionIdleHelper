@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using MelonLoader;
 using MelonLoader.Utils;
 using UnityEngine;
@@ -12,151 +13,268 @@ namespace RevolutionIdleHelper
         private const float PanelW = 580f, TitleH = 30f, Pad = 10f, Gap = 5f, RowH = 28f, HeaderH = 22f, StatusH = 40f;
 
         // ---------------------------------------------------------------- state
-        private Rect _panel = new Rect(20, 80, PanelW, 0);
+        private float _px = 20f, _py = 80f, _ph = 0f; // panel position/height; Rects are only ever built with their constructor
+        private Rect PanelRect => new Rect(_px, _py, PanelW, _ph);
         private bool _minimized, _dragging, _uiLoaded;
         private float _dragDx, _dragDy;
         private MelonPreferences_Entry<float> _panelX, _panelY, _uiScale;
 
         // ---------------------------------------------------------------- theme
-        private static readonly Color CBg = new Color(0.075f, 0.08f, 0.105f, 0.97f);
-        private static readonly Color CBorder = new Color(0.32f, 0.36f, 0.5f, 1f);
-        private static readonly Color CTitle = new Color(0.12f, 0.13f, 0.18f, 1f);
-        private static readonly Color CAccent = new Color(0.36f, 0.78f, 0.95f, 1f);
-        private static readonly Color CText = new Color(0.9f, 0.92f, 0.96f, 1f);
-        private static readonly Color CMuted = new Color(0.58f, 0.62f, 0.72f, 1f);
-        private static readonly Color CBtn = new Color(0.17f, 0.185f, 0.24f, 1f);
-        private static readonly Color CGreen = new Color(0.14f, 0.42f, 0.28f, 1f);
-        private static readonly Color CPurple = new Color(0.36f, 0.22f, 0.55f, 1f);
-        private static readonly Color COrange = new Color(0.58f, 0.33f, 0.12f, 1f);
-        private static readonly Color COn = new Color(0.12f, 0.5f, 0.66f, 1f);
-        private static readonly Color CField = new Color(0.04f, 0.045f, 0.06f, 1f);
-        private static readonly Color COk = new Color(0.45f, 0.9f, 0.55f, 1f);
-        private static readonly Color CErr = new Color(1f, 0.45f, 0.42f, 1f);
+        private static readonly Color CBg = Rgba(0.075f, 0.08f, 0.105f, 0.97f);
+        private static readonly Color CBorder = Rgba(0.32f, 0.36f, 0.5f, 1f);
+        private static readonly Color CTitle = Rgba(0.12f, 0.13f, 0.18f, 1f);
+        private static readonly Color CAccent = Rgba(0.36f, 0.78f, 0.95f, 1f);
+        private static readonly Color CText = Rgba(0.9f, 0.92f, 0.96f, 1f);
+        private static readonly Color CMuted = Rgba(0.58f, 0.62f, 0.72f, 1f);
+        private static readonly Color CBtn = Rgba(0.17f, 0.185f, 0.24f, 1f);
+        private static readonly Color CGreen = Rgba(0.14f, 0.42f, 0.28f, 1f);
+        private static readonly Color CPurple = Rgba(0.36f, 0.22f, 0.55f, 1f);
+        private static readonly Color COrange = Rgba(0.58f, 0.33f, 0.12f, 1f);
+        private static readonly Color COn = Rgba(0.12f, 0.5f, 0.66f, 1f);
+        private static readonly Color CField = Rgba(0.04f, 0.045f, 0.06f, 1f);
+        private static readonly Color COk = Rgba(0.45f, 0.9f, 0.55f, 1f);
+        private static readonly Color CErr = Rgba(1f, 0.45f, 0.42f, 1f);
 
-        private enum Tone { Normal, Green, Purple, Orange, On }
+        private static readonly Color CWhite = Rgba(1f, 1f, 1f, 1f);
 
-        private bool _stylesReady, _stylesBroken;
-        private Texture2D _texBg, _texBorder, _texTitle, _texAccent, _texField;
-        private GUIStyle _sTitle, _sSmall, _sHeader, _sStatus, _sField, _sTitleBtn;
-        private readonly GUIStyle[] _sBtn = new GUIStyle[5];
+        private enum Tone { Normal, Green, Purple, Orange, On, Title }
 
-        private static Texture2D Tex(Color c)
+        // ================================================================================================
+        // IL2CPP games strip Unity methods they never use. If a method that calls a stripped API is run,
+        // .NET fails to compile the *whole method* and throws MissingMethodException at the call site,
+        // before any try/catch inside it can run. So every Unity call that might be missing lives in its
+        // own tiny method below ("U_*"), and callers wrap the call in try/catch and switch that feature off.
+        // ================================================================================================
+
+        private bool _stylesReady, _stylesBroken, _noStyledButton, _noStyledLabel, _noStyledField, _noTexture, _noMatrix, _noDrag;
+        private readonly HashSet<string> _uiWarned = new HashSet<string>();
+        private Texture2D _texBg, _texBorder, _texTitle, _texAccent, _texField, _texOk, _texErr;
+        private GUIStyle _sTitle, _sSmall, _sNote, _sHeader, _sStatusOk, _sStatusErr, _sStatusIdle, _sField;
+        private readonly GUIStyle[] _sBtn = new GUIStyle[6];
+
+        private void UiWarn(string what, Exception e)
+        {
+            var msg = (e.InnerException ?? e).Message;
+            if (_uiWarned.Add(what + msg)) LoggerInstance.Warning($"{what} unavailable in this game build, using a simpler fallback: {msg}");
+        }
+
+        // ---- tiny Unity wrappers (keep each to a single API use)
+        private static bool U_Button(Rect r, string t) => GUI.Button(r, t);
+        private static bool U_ButtonStyled(Rect r, string t, GUIStyle s) => GUI.Button(r, t, s);
+        private static void U_Label(Rect r, string t) => GUI.Label(r, t);
+        private static void U_LabelStyled(Rect r, string t, GUIStyle s) => GUI.Label(r, t, s);
+        private static string U_Field(Rect r, string t) => GUI.TextField(r, t);
+        private static string U_FieldStyled(Rect r, string t, GUIStyle s) => GUI.TextField(r, t, s);
+        private static void U_Box(Rect r) => GUI.Box(r, "");
+        private static void U_DrawTexture(Rect r, Texture2D t) => GUI.DrawTexture(r, t);
+        private static Matrix4x4 U_GetMatrix() => GUI.matrix;
+        private static void U_SetMatrix(Matrix4x4 m) => GUI.matrix = m;
+        private static Matrix4x4 U_ScaleMatrix(float s) => Matrix4x4.Scale(new Vector3(s, s, 1f));
+        private static int U_ScreenW() => Screen.width;
+        private static int U_ScreenH() => Screen.height;
+        private static GUIStyle U_NewStyle() => new GUIStyle();
+        private static GUIStyle U_CopyStyle(GUIStyle other) => new GUIStyle(other);
+        private static GUIStyle U_SkinButton() => GUI.skin.button;
+        private static GUIStyle U_SkinLabel() => GUI.skin.label;
+        private static GUIStyle U_SkinField() => GUI.skin.textField;
+        private static void U_HideFlags(Texture2D t) => t.hideFlags = HideFlags.HideAndDontSave;
+        private static void U_FontStyle(GUIStyle s, FontStyle f) => s.fontStyle = f;
+        private static void U_WordWrap(GUIStyle s, bool w) => s.wordWrap = w;
+        private static void U_Clip(GUIStyle s) => s.clipping = TextClipping.Clip;
+        private static void U_ZeroBorder(GUIStyle s) { var b = s.border; b.left = 0; b.right = 0; b.top = 0; b.bottom = 0; }
+        private static void U_Padding(GUIStyle s, int h, int v) { var p = s.padding; p.left = h; p.right = h; p.top = v; p.bottom = v; }
+        private static void U_ZeroMargin(GUIStyle s) { var m = s.margin; m.left = 0; m.right = 0; m.top = 0; m.bottom = 0; }
+
+        private static Texture2D U_Texture(Color c)
         {
             var t = new Texture2D(1, 1);
-            t.hideFlags = HideFlags.HideAndDontSave; // survive scene loads
             t.SetPixel(0, 0, c);
             t.Apply();
             return t;
         }
 
-        private static Color Shade(Color c, float k) => new Color(Mathf.Clamp01(c.r * k), Mathf.Clamp01(c.g * k), Mathf.Clamp01(c.b * k), c.a);
+        private static void U_SetBackgrounds(GUIStyle s, Texture2D normal, Texture2D hover, Texture2D active)
+        {
+            s.normal.background = normal;
+            s.hover.background = hover;
+            s.active.background = active;
+            s.focused.background = normal;
+        }
+
+        private static void U_SetTextColors(GUIStyle s, Color normal, Color highlight)
+        {
+            s.normal.textColor = normal;
+            s.hover.textColor = highlight;
+            s.active.textColor = highlight;
+            s.focused.textColor = normal;
+        }
+
+        private static void U_FontAndAlign(GUIStyle s, int size, TextAnchor a)
+        {
+            s.fontSize = size;
+            s.alignment = a;
+        }
+
+        /// <summary>Runs an optional style tweak; a missing API just skips it.</summary>
+        private void Optional(string what, Action a)
+        {
+            try { a(); } catch (Exception e) { UiWarn(what, e); }
+        }
+
+        // ---- theme construction
+
+        private Texture2D Tex(Color c)
+        {
+            var t = U_Texture(c);
+            Optional("Texture hideFlags", () => U_HideFlags(t)); // keeps the texture alive across scene loads
+            return t;
+        }
+
+        private static Color Shade(Color c, float k) => Rgba(Clamp01(c.r * k), Clamp01(c.g * k), Clamp01(c.b * k), c.a);
+
+        /// <summary>Builds a Color by setting its fields, so it doesn't depend on Color's constructor existing in the game build.</summary>
+        private static Color Rgba(float r, float g, float b, float a)
+        {
+            Color c = default;
+            c.r = r; c.g = g; c.b = b; c.a = a;
+            return c;
+        }
+        private static float Clamp01(float v) => v < 0f ? 0f : v > 1f ? 1f : v;
+        private static float Clamp(float v, float lo, float hi) => v < lo ? lo : v > hi ? hi : v;
+
+        /// <summary>A blank style (no border/padding), or a copy of a skin style if blank styles aren't available.</summary>
+        private GUIStyle BaseStyle(Func<GUIStyle> skinStyle)
+        {
+            try { return U_NewStyle(); }
+            catch (Exception e)
+            {
+                UiWarn("GUIStyle()", e);
+                var s = U_CopyStyle(skinStyle());
+                Optional("RectOffset setters", () => U_ZeroBorder(s));
+                return s;
+            }
+        }
 
         private GUIStyle MakeButton(Color baseColor, int fontSize = 12)
         {
-            var s = new GUIStyle(GUI.skin.button);
-            s.normal.background = Tex(baseColor);
-            s.hover.background = Tex(Shade(baseColor, 1.3f));
-            s.active.background = Tex(Shade(baseColor, 1.6f));
-            s.focused.background = s.normal.background;
-            s.normal.textColor = CText;
-            s.hover.textColor = Color.white;
-            s.active.textColor = Color.white;
-            s.focused.textColor = CText;
-            s.fontSize = fontSize;
-            s.alignment = TextAnchor.MiddleCenter;
-            s.border = new RectOffset(0, 0, 0, 0);
-            s.padding = new RectOffset(6, 6, 3, 3);
+            var s = BaseStyle(U_SkinButton);
+            U_SetBackgrounds(s, Tex(baseColor), Tex(Shade(baseColor, 1.3f)), Tex(Shade(baseColor, 1.6f)));
+            U_SetTextColors(s, CText, CWhite);
+            U_FontAndAlign(s, fontSize, TextAnchor.MiddleCenter);
+            Optional("GUIStyle.clipping", () => U_Clip(s));
             return s;
         }
 
-        private static GUIStyle MakeLabel(int size, Color color, FontStyle fs = FontStyle.Normal, TextAnchor a = TextAnchor.MiddleLeft)
+        private GUIStyle MakeLabel(int size, Color color, bool bold = false, TextAnchor a = TextAnchor.MiddleLeft, bool wrap = false)
         {
-            var s = new GUIStyle(GUI.skin.label);
-            s.fontSize = size;
-            s.fontStyle = fs;
-            s.alignment = a;
-            s.normal.textColor = color;
-            s.wordWrap = false;
-            s.clipping = TextClipping.Clip;
+            var s = BaseStyle(U_SkinLabel);
+            U_SetTextColors(s, color, color);
+            U_FontAndAlign(s, size, a);
+            if (bold) Optional("GUIStyle.fontStyle", () => U_FontStyle(s, FontStyle.Bold));
+            Optional("GUIStyle.wordWrap", () => U_WordWrap(s, wrap));
+            Optional("GUIStyle.clipping", () => U_Clip(s));
             return s;
         }
 
-        /// <summary>Builds the theme. Some IL2CPP builds strip parts of IMGUI; then the default look is used.</summary>
+        private void BuildStyles()
+        {
+            _texBg = Tex(CBg);
+            _texBorder = Tex(CBorder);
+            _texTitle = Tex(CTitle);
+            _texAccent = Tex(CAccent);
+            _texField = Tex(CField);
+            _texOk = Tex(COk);
+            _texErr = Tex(CErr);
+
+            _sBtn[(int)Tone.Normal] = MakeButton(CBtn);
+            _sBtn[(int)Tone.Green] = MakeButton(CGreen);
+            _sBtn[(int)Tone.Purple] = MakeButton(CPurple);
+            _sBtn[(int)Tone.Orange] = MakeButton(COrange);
+            _sBtn[(int)Tone.On] = MakeButton(COn);
+            _sBtn[(int)Tone.Title] = MakeButton(CTitle, 14);
+
+            _sTitle = MakeLabel(14, CWhite, bold: true);
+            _sSmall = MakeLabel(11, CMuted);
+            _sNote = MakeLabel(11, CMuted, a: TextAnchor.MiddleRight);
+            _sHeader = MakeLabel(11, CAccent, bold: true);
+            _sStatusOk = MakeLabel(12, COk, a: TextAnchor.UpperLeft, wrap: true);
+            _sStatusErr = MakeLabel(12, CErr, a: TextAnchor.UpperLeft, wrap: true);
+            _sStatusIdle = MakeLabel(12, CMuted, a: TextAnchor.UpperLeft, wrap: true);
+
+            var f = BaseStyle(U_SkinField);
+            U_SetBackgrounds(f, _texField, _texField, _texField);
+            U_SetTextColors(f, CText, CWhite);
+            U_FontAndAlign(f, 12, TextAnchor.MiddleLeft);
+            Optional("RectOffset setters", () => U_Padding(f, 6, 3));
+            Optional("GUIStyle.clipping", () => U_Clip(f));
+            _sField = f;
+        }
+
+        /// <summary>Builds the theme once (and again if Unity destroyed its textures). Falls back to the default look.</summary>
         private void EnsureStyles()
         {
             if (_stylesBroken) return;
-            if (_stylesReady && _texBg != null) return; // textures can be destroyed; rebuild if so
+            if (_stylesReady && _texBg != null) return;
             try
             {
-                _texBg = Tex(CBg);
-                _texBorder = Tex(CBorder);
-                _texTitle = Tex(CTitle);
-                _texAccent = Tex(CAccent);
-                _texField = Tex(CField);
-
-                _sBtn[(int)Tone.Normal] = MakeButton(CBtn);
-                _sBtn[(int)Tone.Green] = MakeButton(CGreen);
-                _sBtn[(int)Tone.Purple] = MakeButton(CPurple);
-                _sBtn[(int)Tone.Orange] = MakeButton(COrange);
-                _sBtn[(int)Tone.On] = MakeButton(COn);
-                _sTitleBtn = MakeButton(CTitle, 14);
-
-                _sTitle = MakeLabel(14, Color.white, FontStyle.Bold);
-                _sSmall = MakeLabel(11, CMuted);
-                _sHeader = MakeLabel(11, CAccent, FontStyle.Bold);
-                _sStatus = MakeLabel(12, CText);
-                _sStatus.wordWrap = true;
-                _sStatus.alignment = TextAnchor.UpperLeft;
-
-                _sField = new GUIStyle(GUI.skin.textField);
-                _sField.normal.background = _texField;
-                _sField.hover.background = _texField;
-                _sField.focused.background = _texField;
-                _sField.normal.textColor = CText;
-                _sField.hover.textColor = CText;
-                _sField.focused.textColor = Color.white;
-                _sField.fontSize = 12;
-                _sField.alignment = TextAnchor.MiddleLeft;
-                _sField.padding = new RectOffset(6, 6, 3, 3);
-                _sField.border = new RectOffset(0, 0, 0, 0);
-
+                BuildStyles();
                 _stylesReady = true;
             }
             catch (Exception e)
             {
                 _stylesBroken = true;
-                LoggerInstance.Warning("Custom panel theme unavailable, using Unity's default look: " + e.Message);
+                _stylesReady = false;
+                UiWarn("Custom panel theme", e);
             }
         }
 
-        // ---------------------------------------------------------------- drawing helpers (fall back to plain IMGUI)
+        // ---------------------------------------------------------------- drawing helpers (each degrades on its own)
 
-        private bool Button(Rect r, string text, Tone tone = Tone.Normal) =>
-            _stylesReady ? GUI.Button(r, text, _sBtn[(int)tone]) : GUI.Button(r, text);
+        private bool Button(Rect r, string text, Tone tone = Tone.Normal)
+        {
+            if (_stylesReady && !_noStyledButton)
+            {
+                try { return U_ButtonStyled(r, text, _sBtn[(int)tone]); }
+                catch (Exception e) { _noStyledButton = true; UiWarn("Styled buttons", e); }
+            }
+            return U_Button(r, text);
+        }
 
         private void Label(Rect r, string text, GUIStyle style)
         {
-            if (_stylesReady) GUI.Label(r, text, style); else GUI.Label(r, text);
+            if (_stylesReady && !_noStyledLabel && style != null)
+            {
+                try { U_LabelStyled(r, text, style); return; }
+                catch (Exception e) { _noStyledLabel = true; UiWarn("Styled labels", e); }
+            }
+            U_Label(r, text);
         }
 
-        private string Field(Rect r, string text) =>
-            _stylesReady ? GUI.TextField(r, text ?? "", _sField) : GUI.TextField(r, text ?? "");
-
-        private void Fill(Rect r, Texture2D tex)
+        /// <summary>Text box. Throws if the game has no text boxes at all; callers then use the config file.</summary>
+        private string Field(Rect r, string text)
         {
-            if (_stylesReady && tex != null) GUI.DrawTexture(r, tex);
+            text = text ?? "";
+            if (_stylesReady && !_noStyledField)
+            {
+                try { return U_FieldStyled(r, text, _sField); }
+                catch (Exception e) { _noStyledField = true; UiWarn("Styled text boxes", e); }
+            }
+            return U_Field(r, text);
+        }
+
+        /// <summary>Draws a solid rectangle. Returns false if it couldn't.</summary>
+        private bool Fill(Rect r, Texture2D tex)
+        {
+            if (!_stylesReady || _noTexture || tex == null) return false;
+            try { U_DrawTexture(r, tex); return true; }
+            catch (Exception e) { _noTexture = true; UiWarn("GUI.DrawTexture", e); return false; }
         }
 
         /// <summary>Section header with an accent underline; returns the y below it.</summary>
         private float Header(float x, float y, float w, string text, string note = null)
         {
             Label(new Rect(x, y, w, HeaderH - 4), text.ToUpperInvariant(), _sHeader);
-            if (note != null)
-            {
-                if (_stylesReady) _sSmall.alignment = TextAnchor.MiddleRight;
-                Label(new Rect(x, y, w, HeaderH - 4), note, _sSmall);
-                if (_stylesReady) _sSmall.alignment = TextAnchor.MiddleLeft;
-            }
+            if (note != null) Label(new Rect(x, y, w, HeaderH - 4), _noStyledLabel || !_stylesReady ? "" : note, _sNote);
             Fill(new Rect(x, y + HeaderH - 5, w, 1), _texBorder);
             return y + HeaderH;
         }
@@ -178,10 +296,20 @@ namespace RevolutionIdleHelper
 
         // ---------------------------------------------------------------- panel
 
+        private int ScreenH()
+        {
+            try { return U_ScreenH(); } catch { return 1080; }
+        }
+
+        private int ScreenW()
+        {
+            try { return U_ScreenW(); } catch { return 1920; }
+        }
+
         private float Scale()
         {
             float s = _uiScale != null ? _uiScale.Value : 0f;
-            if (s <= 0f) s = Mathf.Clamp(Screen.height / 1080f, 0.8f, 2.5f); // auto: match 1080p size on any screen
+            if (s <= 0f) s = Clamp(ScreenH() / 1080f, 0.8f, 2.5f); // auto: match 1080p size on any screen
             return s;
         }
 
@@ -192,20 +320,32 @@ namespace RevolutionIdleHelper
             _panelX = _prefs.CreateEntry("PanelX", 20f, description: "Panel position (saved when you drag the title bar).");
             _panelY = _prefs.CreateEntry("PanelY", 80f);
             _uiScale = _prefs.CreateEntry("UiScale", 0f, description: "Panel size. 0 = automatic (based on screen height), 1 = 1080p size, 1.5 = 50% bigger.");
-            _panel.x = _panelX.Value;
-            _panel.y = _panelY.Value;
+            _px = _panelX.Value;
+            _py = _panelY.Value;
         }
 
         public override void OnGUI()
         {
-            LoadUiPrefs();
-            EnsureStyles();
+            try
+            {
+                LoadUiPrefs();
+                EnsureStyles();
 
-            float scale = Scale();
-            var oldMatrix = GUI.matrix;
-            try { GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f)); } catch { scale = 1f; }
-            try { DrawUi(scale); }
-            finally { GUI.matrix = oldMatrix; }
+                float scale = _noMatrix ? 1f : Scale();
+                bool scaled = false;
+                Matrix4x4 old = default;
+                if (!_noMatrix && Math.Abs(scale - 1f) > 0.001f)
+                {
+                    try { old = U_GetMatrix(); U_SetMatrix(U_ScaleMatrix(scale)); scaled = true; }
+                    catch (Exception e) { _noMatrix = true; scale = 1f; UiWarn("GUI scaling", e); }
+                }
+                try { DrawUi(scale); }
+                finally { if (scaled) { try { U_SetMatrix(old); } catch { } } }
+            }
+            catch (Exception e)
+            {
+                UiWarn("Panel drawing", e); // logged once, instead of every frame
+            }
         }
 
         private void DrawUi(float scale)
@@ -220,86 +360,80 @@ namespace RevolutionIdleHelper
             float colW = (innerW - Pad) / 2f;
 
             // Keep the panel on screen (in unscaled units).
-            float maxX = Screen.width / scale - 60f, maxY = Screen.height / scale - TitleH;
-            _panel.x = Mathf.Clamp(_panel.x, 60f - PanelW, Mathf.Max(0f, maxX));
-            _panel.y = Mathf.Clamp(_panel.y, 0f, Mathf.Max(0f, maxY));
+            float maxX = ScreenW() / scale - 60f, maxY = ScreenH() / scale - TitleH;
+            _px = Clamp(_px, 60f - PanelW, Math.Max(0f, maxX));
+            _py = Clamp(_py, 0f, Math.Max(0f, maxY));
 
-            var titleRect = new Rect(_panel.x, _panel.y, PanelW, TitleH);
-            var minRect = new Rect(_panel.x + PanelW - 62, _panel.y + 3, 28, TitleH - 6);
-            var closeRect = new Rect(_panel.x + PanelW - 32, _panel.y + 3, 28, TitleH - 6);
-            HandleDrag(titleRect, minRect, closeRect);
+            var minRect = new Rect(_px + PanelW - 62, _py + 3, 28, TitleH - 6);
+            var closeRect = new Rect(_px + PanelW - 32, _py + 3, 28, TitleH - 6);
+            if (!_noDrag)
+            {
+                try { HandleDrag(); }
+                catch (Exception e) { _noDrag = true; UiWarn("Dragging", e); }
+            }
 
             // ---- frame
-            Fill(new Rect(_panel.x - 1, _panel.y - 1, PanelW + 2, _panel.height + 2), _texBorder);
-            if (_stylesReady) Fill(_panel, _texBg); else GUI.Box(_panel, "");
-            Fill(titleRect, _texTitle);
-            Fill(new Rect(_panel.x, _panel.y + TitleH - 2, PanelW, 2), _texAccent);
+            Fill(new Rect(_px - 1, _py - 1, PanelW + 2, _ph + 2), _texBorder);
+            if (!Fill(PanelRect, _texBg)) U_Box(PanelRect);
+            Fill(new Rect(_px, _py, PanelW, TitleH), _texTitle);
+            Fill(new Rect(_px, _py + TitleH - 2, PanelW, 2), _texAccent);
 
-            Label(new Rect(_panel.x + Pad, _panel.y, 220, TitleH), "Revolution Idle Helper", _sTitle);
-            Label(new Rect(_panel.x + Pad + 205, _panel.y, 260, TitleH), $"v1.0  ·  {_key} to hide  ·  drag to move", _sSmall);
-            if (_stylesReady ? GUI.Button(minRect, _minimized ? "+" : "–", _sTitleBtn) : GUI.Button(minRect, _minimized ? "+" : "-"))
-                _minimized = !_minimized;
-            if (_stylesReady ? GUI.Button(closeRect, "×", _sTitleBtn) : GUI.Button(closeRect, "x"))
-                _showPanel = false;
+            bool fancy = _stylesReady && !_noStyledLabel;
+            Label(new Rect(_px + Pad, _py, 220, TitleH), "Revolution Idle Helper", _sTitle);
+            Label(new Rect(_px + Pad + 205, _py, 260, TitleH), fancy ? $"v1.0  ·  {_key} to hide  ·  drag to move" : $"{_key} to hide", _sSmall);
+            bool fancyBtn = _stylesReady && !_noStyledButton;
+            if (Button(minRect, _minimized ? "+" : (fancyBtn ? "–" : "-"), Tone.Title)) _minimized = !_minimized;
+            if (Button(closeRect, fancyBtn ? "×" : "x", Tone.Title)) _showPanel = false;
 
             if (_minimized)
             {
-                _panel.height = TitleH;
+                _ph = TitleH;
                 return;
             }
 
-            float top = _panel.y + TitleH + Pad;
-            float left = DrawLeftColumn(_panel.x + Pad, top, colW);
-            float right = DrawRightColumn(_panel.x + Pad * 2 + colW, top, colW);
-            float y = Mathf.Max(left, right) + Gap;
+            float top = _py + TitleH + Pad;
+            float left = DrawLeftColumn(_px + Pad, top, colW);
+            float right = DrawRightColumn(_px + Pad * 2 + colW, top, colW);
+            float y = Math.Max(left, right) + Gap;
 
             // ---- status bar
-            var statusRect = new Rect(_panel.x + Pad, y, innerW, StatusH);
-            Fill(statusRect, _texField);
+            float sx = _px + Pad;
+            Fill(new Rect(sx, y, innerW, StatusH), _texField);
             var tag = StatusColorTag();
-            if (_stylesReady)
-            {
-                Fill(new Rect(statusRect.x, statusRect.y, 3, statusRect.height), tag == "err" ? Tex1(CErr) : tag == "ok" ? Tex1(COk) : _texBorder);
-                _sStatus.normal.textColor = tag == "err" ? CErr : tag == "ok" ? COk : CMuted;
-            }
-            Label(new Rect(statusRect.x + 10, statusRect.y + 4, statusRect.width - 14, statusRect.height - 6), _status, _sStatus);
+            Fill(new Rect(sx, y, 3, StatusH), tag == "err" ? _texErr : tag == "ok" ? _texOk : _texBorder);
+            Label(new Rect(sx + 10, y + 4, innerW - 14, StatusH - 6), _status,
+                  tag == "err" ? _sStatusErr : tag == "ok" ? _sStatusOk : _sStatusIdle);
 
-            _panel.height = y + StatusH + Pad - _panel.y;
+            _ph = y + StatusH + Pad - _py;
         }
 
-        // Cached solid-colour textures for the status strip.
-        private Texture2D _texOk, _texErr;
-        private Texture2D Tex1(Color c)
+        private void HandleDrag()
         {
-            if (c == COk) return _texOk != null ? _texOk : (_texOk = Tex(c));
-            return _texErr != null ? _texErr : (_texErr = Tex(c));
-        }
-
-        private void HandleDrag(Rect title, Rect minBtn, Rect closeBtn)
-        {
-            Event e;
-            try { e = Event.current; } catch { return; }
+            var e = Event.current;
             if (e == null) return;
             var mp = e.mousePosition;
+            float mx = mp.x, my = mp.y;
+            bool inTitle = mx >= _px && mx <= _px + PanelW - 66 && my >= _py && my <= _py + TitleH; // excludes the – and × buttons
 
-            if (e.type == EventType.MouseDown && e.button == 0 && title.Contains(mp) && !minBtn.Contains(mp) && !closeBtn.Contains(mp))
+            var type = e.type;
+            if (type == EventType.MouseDown && e.button == 0 && inTitle)
             {
                 _dragging = true;
-                _dragDx = mp.x - _panel.x;
-                _dragDy = mp.y - _panel.y;
+                _dragDx = mx - _px;
+                _dragDy = my - _py;
                 e.Use();
             }
-            else if (_dragging && e.type == EventType.MouseDrag)
+            else if (_dragging && type == EventType.MouseDrag)
             {
-                _panel.x = mp.x - _dragDx;
-                _panel.y = mp.y - _dragDy;
+                _px = mx - _dragDx;
+                _py = my - _dragDy;
                 e.Use();
             }
-            else if (_dragging && (e.type == EventType.MouseUp || e.rawType == EventType.MouseUp))
+            else if (_dragging && (type == EventType.MouseUp || e.rawType == EventType.MouseUp))
             {
                 _dragging = false;
-                _panelX.Value = _panel.x;
-                _panelY.Value = _panel.y;
+                _panelX.Value = _px;
+                _panelY.Value = _py;
                 MelonPreferences.Save();
             }
         }
