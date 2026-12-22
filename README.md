@@ -8,13 +8,12 @@ A MelonLoader mod for Revolution Idle (Steam) that adds an in-game panel of help
 
 | Button | What it does |
 |---|---|
-| Add 500M Souls | Calls the game's debug souls function. If that function is missing or doesn't change your souls, it adds the amount to your souls directly. The amount is set by `SoulsAmount` |
-| Reset Souls Flag | Clears the "souls already added" flag so you can add souls again |
-| Reach Infinity | Triggers an Infinity reset right away |
-| Reach Eternity | Triggers an Eternity reset right away |
-| Reach Unity | Triggers a Unity reset right away |
-| Unlock All Achievements | Unlocks every achievement |
-| Buy All Animals | Buys all animals |
+| Add 500M Souls | Adds to your souls (`InventoryData.soul`). The amount is set by `SoulsAmount`. Souls are a 32-bit number in this game, so they cap at about 2.1 billion. The release build has no debug souls function, so the mod changes the value directly |
+| Reach Infinity | Calls the game's `InfinityController.ResetInfinity()` |
+| Reach Eternity | Calls the game's `EternityController.ResetEternity()` |
+| Reach Unity | **Not available yet.** The game's Unity prestige needs the zodiac you choose, so it's waiting on a fuller member dump |
+| Unlock All Achievements | **Not available yet.** This waits on the list of achievement IDs from a fuller member dump |
+| Buy All Animals | **Not available yet.** This waits on the list of animal IDs from a fuller member dump |
 | x1,000 Score | Multiplies your current Score by 1,000 |
 | x10 Stardust | Multiplies your current Stardust by 10 |
 | x10 IP | Multiplies your current Infinity Points by 10 |
@@ -43,6 +42,22 @@ Download the DLL from the [`downloads`](downloads/) folder and copy it into the 
 3. Start the game.
 
 ## How it finds game code
+
+For Revolution Idle v1.098, the mod uses the exact locations from a member dump:
+- Score: `GameData.score`
+- Stardust: `InfinityData.stardust`
+- IP: `InfinityData.IP`
+- EP: `EternityData.EP`
+- Souls: `InventoryData.soul`
+
+If a game update moves one of these, the mod falls back to searching by name. The rules below describe that search.
+
+Safety rules:
+- The mod never touches shop, purchase or Steam code.
+- It never changes values whose names look like IDs or constants.
+- It never calls a game function with empty arguments for things it can't supply, such as a zodiac or a list of IDs.
+
+The game has its own anti-cheat class with `PreventSpeedHack`, `ObscuredCheatingDetected` and `BanPlayer` methods. The mod doesn't touch it. Changing values or the game speed may still be noticed, for example on leaderboards.
 
 The mod uses reflection, so it does not depend on exact class names. For each button it searches `Assembly-CSharp` for a likely method, such as `DebugAddSouls` or `DoInfinity`. It then finds a live object to call it on: a static `Instance` singleton, a scene object, or a static reference. The method it picked appears in the MelonLoader console the first time you press each button. The Score, Stardust, IP and EP buttons find the field or property that holds the value (`score`, `stardust`, `infinityPoints`, `eternityPoints`, and similar names) and multiply it. They work with plain numbers and with big-number or anti-cheat wrapper types. The console shows the old and new values.
 

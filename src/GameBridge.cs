@@ -75,8 +75,8 @@ namespace RevolutionIdleHelper
             foreach (var exact in s.ExactNames)
             {
                 var hit = methods
-                    .Where(m => m.Name.Equals(exact, StringComparison.OrdinalIgnoreCase) && Contains(m.DeclaringType.Name + m.Name, s.MustContainAll))
-                    .Where(m => !IsBlockedType(m.DeclaringType))
+                    .Where(m => m.Name.Equals(exact, StringComparison.OrdinalIgnoreCase) && Contains(m.Name, s.MustContainAll))
+                    .Where(m => !IsBlockedType(m.DeclaringType) && CanFillArguments(m))
                     .OrderBy(m => m.GetParameters().Count(p => !p.IsOptional))
                     .ThenByDescending(m => Score(m, s))
                     .FirstOrDefault();
@@ -85,8 +85,8 @@ namespace RevolutionIdleHelper
 
             var best = methods
                 .Where(m => !BadPrefixes.Any(p => m.Name.StartsWith(p, StringComparison.Ordinal)))
-                .Where(m => Contains(m.DeclaringType.Name + "." + m.Name, s.MustContainAll))
-                .Where(m => !IsBlockedType(m.DeclaringType) && !IsBlockedName(m.Name))
+                .Where(m => Contains(m.Name, s.MustContainAll)) // e.g. "Infinity" must be in the method's own name
+                .Where(m => !IsBlockedType(m.DeclaringType) && !IsBlockedName(m.Name) && CanFillArguments(m))
                 .Where(m => !s.SkipUiTypes || !UiTypeWords.Any(w => m.DeclaringType.Name.IndexOf(w, StringComparison.Ordinal) >= 0))
                 .Where(m => s.MustContainAny.Length == 0 || s.MustContainAny.Any(k => m.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0))
                 .Where(m => m.GetParameters().Count(p => !p.IsOptional) <= 2)
@@ -134,6 +134,31 @@ namespace RevolutionIdleHelper
 
         // ------------------------------------------------------------------ invocation
 
+        /// <summary>
+        /// True if every required parameter can be given a real value (numbers, bools, strings, enums, big-number types).
+        /// Methods that need game objects (a zodiac, a list of ids...) are never called with null: in an IL2CPP game
+        /// that can crash the game or corrupt the save.
+        /// </summary>
+        public static bool CanFillArguments(MethodInfo m)
+        {
+            foreach (var p in m.GetParameters())
+            {
+                if (p.IsOptional) continue;
+                var t = p.ParameterType.IsByRef ? p.ParameterType.GetElementType() : p.ParameterType;
+                if (t == typeof(bool) || t == typeof(string) || t.IsEnum || Primitives.Contains(t)) continue;
+                if (NumericConversions(t) != null) continue;
+                try
+                {
+                    if (t.GetConstructor(new[] { typeof(double) }) != null) continue;
+                    if (t.GetMethods(BindingFlags.Public | BindingFlags.Static).Any(x => x.Name == "op_Implicit" && x.ReturnType == t
+                            && x.GetParameters().Length == 1 && x.GetParameters()[0].ParameterType == typeof(double))) continue;
+                }
+                catch { }
+                return false;
+            }
+            return true;
+        }
+
         /// <summary>Calls a method, finding an object to call it on and filling its parameters.</summary>
         public static object Invoke(MethodInfo m, double amount)
         {
@@ -144,6 +169,9 @@ namespace RevolutionIdleHelper
                 if (target == null)
                     throw new InvalidOperationException($"No live instance of {m.DeclaringType.FullName} found (is a save loaded?).");
             }
+            if (!CanFillArguments(m))
+                throw new InvalidOperationException($"{m.DeclaringType.Name}.{m.Name} needs game objects as arguments " +
+                    $"({string.Join(", ", m.GetParameters().Select(p => p.ParameterType.Name))}); not calling it with empty values.");
             var args = m.GetParameters().Select(p => MakeArg(p, amount)).ToArray();
             return m.Invoke(target, args);
         }
@@ -472,7 +500,7 @@ namespace RevolutionIdleHelper
 
         private static readonly Type[] Primitives = { typeof(double), typeof(float), typeof(decimal), typeof(long), typeof(ulong), typeof(int), typeof(uint) };
 
-        private static bool CanApply(Type t, Op op) => Primitives.Contains(t) || ArithOp(t, op) != null || DoubleConversions(t) != null;
+        private static bool CanApply(Type t, Op op) => Primitives.Contains(t) || ArithOp(t, op) != null || NumericConversions(t) != null;
 
         private static readonly string[] MultiplyNames = { "op_Multiply", "Multiply", "Mul", "Times" };
         private static readonly string[] AddNames = { "op_Addition", "Add", "Plus" };
@@ -497,18 +525,36 @@ namespace RevolutionIdleHelper
             catch { return null; }
         }
 
-        // For wrappers such as ObscuredDouble: implicit/explicit conversion to and from double.
-        private static Tuple<MethodInfo, MethodInfo> DoubleConversions(Type t)
+        /// <summary>
+        /// For wrappers such as ObscuredInt / ObscuredDouble (anti-cheat types): a conversion to a plain number and back.
+        /// Item1: wrapper -> number, Item2: number -> wrapper, Item3: the number type.
+        /// </summary>
+        private static readonly Type[] ConversionTypes = { typeof(double), typeof(float), typeof(long), typeof(int) };
+
+        private static Tuple<MethodInfo, MethodInfo, Type> NumericConversions(Type t)
         {
-            if (t.IsPrimitive || t == typeof(string) || t == typeof(object)) return null;
+            if (t.IsPrimitive || t == typeof(string) || t == typeof(object) || t.IsEnum) return null;
             try
             {
                 var ops = t.GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == "op_Implicit" || m.Name == "op_Explicit").ToList();
-                var to = ops.FirstOrDefault(m => m.ReturnType == typeof(double) && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == t);
-                var from = ops.FirstOrDefault(m => m.ReturnType == t && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(double));
-                return to != null && from != null ? Tuple.Create(to, from) : null;
+                foreach (var nt in ConversionTypes)
+                {
+                    var to = ops.FirstOrDefault(m => m.ReturnType == nt && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == t);
+                    var from = ops.FirstOrDefault(m => m.ReturnType == t && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == nt);
+                    if (to != null && from != null) return Tuple.Create(to, from, nt);
+                }
             }
-            catch { return null; }
+            catch { }
+            return null;
+        }
+
+        /// <summary>Converts a double to the given number type, clamping to its range.</summary>
+        private static object ToNumber(double d, Type nt)
+        {
+            if (nt == typeof(double)) return d;
+            if (nt == typeof(float)) return (float)Math.Max(Math.Min(d, float.MaxValue), float.MinValue);
+            if (nt == typeof(long)) return (long)Math.Max(Math.Min(d, long.MaxValue), long.MinValue);
+            return (int)Math.Max(Math.Min(d, int.MaxValue), int.MinValue);
         }
 
         private static bool TryApply(object v, Type t, Op op, double x, out object result)
@@ -535,11 +581,11 @@ namespace RevolutionIdleHelper
                 return result != null;
             }
 
-            var conv = DoubleConversions(t);
+            var conv = NumericConversions(t);
             if (conv != null)
             {
-                var d = (double)conv.Item1.Invoke(null, new[] { v });
-                result = conv.Item2.Invoke(null, new object[] { Calc(d) });
+                var d = Convert.ToDouble(conv.Item1.Invoke(null, new[] { v }), System.Globalization.CultureInfo.InvariantCulture);
+                result = conv.Item2.Invoke(null, new[] { ToNumber(Calc(d), conv.Item3) });
                 return true;
             }
             return false;
@@ -588,8 +634,17 @@ namespace RevolutionIdleHelper
 
         // ------------------------------------------------------------------ value editor
 
-        public static string ToText(object v) =>
-            v == null ? "null" : Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
+        public static string ToText(object v)
+        {
+            if (v == null) return "null";
+            try
+            {
+                var conv = NumericConversions(v.GetType());
+                if (conv != null) v = conv.Item1.Invoke(null, new[] { v });
+            }
+            catch { }
+            return Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
+        }
 
         /// <summary>Finds a field/property from "TypeName.MemberName" plus a live object that owns it.</summary>
         public static (MemberInfo member, object inst) ResolveMember(string spec)
@@ -671,8 +726,8 @@ namespace RevolutionIdleHelper
             if (t == typeof(uint)) return (uint)Math.Max(Math.Min(d, uint.MaxValue), 0);
             if (t == typeof(short)) return (short)Math.Max(Math.Min(d, short.MaxValue), short.MinValue);
             if (t == typeof(byte)) return (byte)Math.Max(Math.Min(d, byte.MaxValue), 0);
-            var conv = DoubleConversions(t);
-            if (conv != null) return conv.Item2.Invoke(null, new object[] { d });
+            var conv = NumericConversions(t);
+            if (conv != null) return conv.Item2.Invoke(null, new[] { ToNumber(d, conv.Item3) });
             var arg = MakeArg(t, d);
             return arg != null && t.IsInstanceOfType(arg) && !(t.IsValueType && arg.Equals(Activator.CreateInstance(t))) ? arg : null;
         }
@@ -781,6 +836,16 @@ namespace RevolutionIdleHelper
         private static readonly string[] DumpKeywords = { "Debug", "Cheat", "Soul", "Score", "Stardust", "Point", "Infinity", "Eternity", "Unity", "Achievement", "Animal", "Prestige", "Reset", "Speed", "Flux", "TimeScale" };
 
         /// <summary>Writes every game method/field whose name matches a keyword, to help configure overrides.</summary>
+        // Classes listed in full, whatever their member names (achievement ids, animal lists, the Unity zodiac choice...).
+        private static readonly HashSet<string> FullDumpTypes = new HashSet<string>
+        {
+            "GameData", "GameController", "InventoryData", "InfinityData", "EternityData", "UnityData", "Const",
+            "InfinityController", "EternityController", "UnityController", "Anticheat",
+            "DisplayAchievements", "DisplayAchievementItem", "DisplayEternityAnimals", "DisplayEternityAnimalItem", "EternityAnimal",
+            "DisplayAutoOrderAnimals", "DisplayZodiacChoice", "DisplayZodiacChoiceItem", "DisplayUnity", "UnityZodiac",
+            "DisplayInfinity", "DisplayEternity", "DisplayTimeFlux", "DisplayMain", "SaveController", "BigDouble",
+        };
+
         public static string Dump(string folder)
         {
             var sb = new StringBuilder();
@@ -789,16 +854,20 @@ namespace RevolutionIdleHelper
             sb.AppendLine();
             foreach (var t in GameTypes.OrderBy(t => t.FullName))
             {
-                var typeHit = DumpKeywords.Any(k => t.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0);
+                var typeHit = DumpKeywords.Any(k => t.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0)
+                              || FullDumpTypes.Contains(t.Name);
                 var lines = new List<string>();
                 foreach (var m in SafeMethods(t))
                 {
+                    if (m.Name.StartsWith("NativeMethodInfoPtr", StringComparison.Ordinal)) continue;
                     if (typeHit || DumpKeywords.Any(k => m.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0))
                         lines.Add("  method " + (m.IsStatic ? "static " : "") + m.ReturnType.Name + " " + m.Name + "(" +
                                   string.Join(", ", m.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name)) + ")");
                 }
                 foreach (var m in SafeMembers(t))
                 {
+                    if (m.Name.StartsWith("NativeFieldInfoPtr", StringComparison.Ordinal) || m.Name.StartsWith("NativeMethodInfoPtr", StringComparison.Ordinal)
+                        || m.Name == "Il2CppClassPointer" || m.Name == "ObjectClass") continue;
                     var mt = m is FieldInfo f ? f.FieldType : ((PropertyInfo)m).PropertyType;
                     if (typeHit || DumpKeywords.Any(k => m.Name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0))
                         lines.Add("  " + (m is FieldInfo ? "field " : "prop  ") + mt.Name + " " + m.Name);

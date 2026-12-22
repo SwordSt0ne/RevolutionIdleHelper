@@ -20,7 +20,7 @@ namespace RevolutionIdleHelper
         private MelonPreferences_Entry<float> _autoInterval;
         private MelonPreferences_Entry<string> _editorMember, _editorValue, _customMultiplier;
         private MelonPreferences_Entry<string> _ovCanInfinity, _ovCanEternity, _ovCanUnity;
-        private MelonPreferences_Entry<string> _ovSouls, _ovSoulsFlag, _ovInfinity, _ovEternity, _ovUnity, _ovAchievements, _ovAnimals, _ovScore, _ovStardust, _ovSoulsValue, _ovIP, _ovEP;
+        private MelonPreferences_Entry<string> _ovSouls, _ovInfinity, _ovEternity, _ovUnity, _ovAchievements, _ovAnimals, _ovScore, _ovStardust, _ovSoulsValue, _ovIP, _ovEP;
 
         // ---------------------------------------------------------------- state
         private bool _showPanel = true;
@@ -55,7 +55,6 @@ namespace RevolutionIdleHelper
 
             const string ovHelp = "Optional 'TypeName.MemberName' to use instead of auto-detection. Use the panel's 'Dump game members' button to list candidates.";
             _ovSouls = _prefs.CreateEntry("Override_AddSouls", "", description: ovHelp);
-            _ovSoulsFlag = _prefs.CreateEntry("Override_SoulsFlag", "", description: ovHelp + " (a bool field/property)");
             _ovInfinity = _prefs.CreateEntry("Override_Infinity", "", description: ovHelp);
             _ovEternity = _prefs.CreateEntry("Override_Eternity", "", description: ovHelp);
             _ovUnity = _prefs.CreateEntry("Override_Unity", "", description: ovHelp);
@@ -250,7 +249,7 @@ namespace RevolutionIdleHelper
             var cacheKey = key + "|" + ov;
             if (_cache.TryGetValue(cacheKey, out var m)) return m;
             m = GameBridge.FindMethod(ov, search, out var desc);
-            if (m == null) throw new MissingMethodException($"{key}: no matching game method found. Use 'Dump game members' and set Override_{key} in MelonPreferences.cfg.");
+            if (m == null) throw new MissingMethodException($"{key}: no matching game method found. Use 'Dump game members' and send the file, or set Override_{key} in MelonPreferences.cfg.");
             LoggerInstance.Msg($"{key} -> {desc}");
             _cache[cacheKey] = m;
             return m;
@@ -264,91 +263,73 @@ namespace RevolutionIdleHelper
             LoggerInstance.Msg(done + " via " + GameBridge.Describe(m));
         }
 
-        private static readonly GameBridge.Search SoulsSearch = new GameBridge.Search
-        {
-            ExactNames = new[] { "DebugAddSouls", "Debug_AddSouls", "DebugSouls", "AddDebugSouls", "DebugGiveSouls", "CheatSouls", "AddSoulsDebug" },
-            MustContainAll = new[] { "Soul" },
-            MustContainAny = new[] { "Debug", "Cheat", "Add", "Give", "Grant" },
-            Prefer = new[] { "Debug", "Cheat", "Add" },
-            TypeHints = new[] { "Debug", "Cheat", "Soul" },
-            SkipUiTypes = true,
-        };
+        // ---- Where things live in Revolution Idle (v1.098, from the member dump). Used unless an Override_ is set;
+        // if a game update renames one, the mod falls back to searching by name.
+        private const string GameSouls = "InventoryData.soul";          // ObscuredInt (anti-cheat int), max ~2.1 billion
+        private const string GameScore = "GameData.score";              // BigDouble
+        private const string GameStardust = "InfinityData.stardust";    // BigDouble
+        private const string GameIP = "InfinityData.IP";                // BigDouble
+        private const string GameEP = "EternityData.EP";                // BigDouble
+        private const string GameInfinity = "InfinityController.ResetInfinity";
+        private const string GameEternity = "EternityController.ResetEternity";
+
+        private static string Pick(string pref, string builtIn) => string.IsNullOrEmpty(pref) ? builtIn : pref;
 
         private static readonly string[] SoulNames = { "souls", "soul", "currentSouls", "soulsAmount", "soulAmount", "soulCount", "soulsValue" };
+
+        /// <summary>Changes a value at its known location, or (if the game changed and no override is set) one found by name.</summary>
+        private string ModifyKnown(string pref, string builtIn, string keyword, string[] names, GameBridge.Op op, double amount)
+        {
+            var result = GameBridge.ModifyResource(Pick(pref, builtIn), keyword, names, ResourceTypeHints, op, amount);
+            if (result == null && string.IsNullOrEmpty(pref))
+            {
+                LoggerInstance.Warning($"{builtIn} not found (game updated?); searching by name instead.");
+                result = GameBridge.ModifyResource("", keyword, names, ResourceTypeHints, op, amount);
+            }
+            return result;
+        }
 
         private void AddSouls()
         {
             double amount = _soulsAmount.Value;
-            const GameBridge.Op add = GameBridge.Op.Add;
-            var snapshot = GameBridge.SnapshotResource(_ovSoulsValue.Value, "soul", SoulNames, ResourceTypeHints, add);
-            string before = snapshot?.BeforeText;
 
-            // 1. The game's own debug function.
-            MethodInfo debug = null;
-            Exception debugError = null;
-            try
+            // Only if you've pointed Override_AddSouls at a game function; this game build has no debug souls function.
+            if (!string.IsNullOrEmpty(_ovSouls.Value))
             {
-                debug = Resolve("AddSouls", _ovSouls.Value, SoulsSearch);
-                GameBridge.Invoke(debug, amount);
-            }
-            catch (Exception e)
-            {
-                debugError = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
-                LoggerInstance.Warning("Debug souls function failed: " + debugError.Message);
-            }
-
-            string after = GameBridge.ReadResource(_ovSoulsValue.Value, "soul", SoulNames, ResourceTypeHints, add);
-            if (debugError == null && before != null && after != null && before != after)
-            {
-                GameBridge.LastChange = snapshot;
-                _status = "Added souls via the debug function.";
-                LoggerInstance.Msg($"Souls {before} -> {after} via {GameBridge.Describe(debug)}");
-                return;
-            }
-            if (debugError == null && before == null)
-            {
-                _status = "Called the debug function, but could not find the souls value to confirm it. Set Override_SoulsValue.";
-                LoggerInstance.Msg("Called " + GameBridge.Describe(debug));
+                var m = GameBridge.FindMethod(_ovSouls.Value, new GameBridge.Search(), out var desc)
+                        ?? throw new MissingMethodException($"Override_AddSouls '{_ovSouls.Value}' not found.");
+                GameBridge.Invoke(m, amount);
+                _status = $"Called {desc}.";
+                LoggerInstance.Msg("Add Souls via " + desc);
                 return;
             }
 
-            // 2. Debug function missing, failed, or had no effect (e.g. its one-time flag is set): add to souls directly.
-            if (debugError == null) LoggerInstance.Msg("Debug function ran but souls did not change; adding directly.");
-            var result = GameBridge.ModifyResource(_ovSoulsValue.Value, "soul", SoulNames, ResourceTypeHints, add, amount);
-            if (result == null)
-                throw new MissingFieldException("Add Souls: debug function " + (debugError != null ? "failed (" + debugError.Message + ")" : "had no effect") +
-                                                " and no souls value was found. Use 'Dump game members' and set Override_AddSouls or Override_SoulsValue.");
-            _status = $"Added {amount:0,0} souls directly.";
-            LoggerInstance.Msg("Souls added directly: " + result);
+            var result = ModifyKnown(_ovSoulsValue.Value, GameSouls, "soul", SoulNames, GameBridge.Op.Add, amount)
+                         ?? throw new MissingFieldException("Add Souls: souls value not found (is a save loaded?). Set Override_SoulsValue.");
+            _status = $"Added {FormatSouls(amount)} souls.";
+            LoggerInstance.Msg("Souls added: " + result);
         }
 
-        private void ResetSoulsFlag()
-        {
-            Type owner = null;
-            try { owner = Resolve("AddSouls", _ovSouls.Value, SoulsSearch).DeclaringType; } catch { }
-
-            var changed = GameBridge.SetBoolFlags(_ovSoulsFlag.Value, owner,
-                mustContainAll: new[] { "Soul" },
-                mustContainAny: new[] { "Debug", "Added", "Used", "Given", "Claimed", "Got", "Received", "Cheat", "Flag", "Once" },
-                value: false);
-
-            if (changed.Count == 0)
-                throw new MissingFieldException("Souls flag: no matching bool found. Use 'Dump game members' and set Override_SoulsFlag.");
-            _status = "Souls flag reset - you can add souls again.";
-            foreach (var c in changed) LoggerInstance.Msg("Reset flag " + c);
-        }
+        private const string NeedsFullDump =
+            " isn't wired up yet for this game version: it needs game objects the mod can't safely make up. " +
+            "Click 'Dump game members' (it now lists the key classes in full) and send the new file.";
 
         private void RunReset(string layer, string ov)
         {
+            if (layer == "Unity" && string.IsNullOrEmpty(ov))
+                // The real Unity prestige is UnityController.Unite(UnityZodiac zodiac): it needs the zodiac you pick.
+                throw new NotSupportedException("Reach Unity" + NeedsFullDump);
+
+            var builtIn = layer == "Infinity" ? GameInfinity : layer == "Eternity" ? GameEternity : "";
             var search = new GameBridge.Search
             {
-                ExactNames = new[] { layer, "Do" + layer, layer + "Reset", "Reset" + layer, "Perform" + layer, "Reach" + layer, "Go" + layer, "Trigger" + layer, "On" + layer + "Click", "On" + layer + "Button", layer + "Button", "Debug" + layer },
+                ExactNames = new[] { "Reset" + layer, layer + "Reset", "Do" + layer, "Perform" + layer, "Reach" + layer, "Trigger" + layer },
                 MustContainAll = new[] { layer },
-                MustContainAny = new[] { "Reset", "Do", "Perform", "Reach", "Trigger", "Go", "Prestige", "Click", "Button", "Debug", "Force" },
-                Prefer = new[] { "Do", "Reset", "Perform", "Force", "Debug" },
-                TypeHints = new[] { layer, "Prestige", "Reset", "Manager" },
+                MustContainAny = new[] { "Reset", "Do", "Perform", "Reach", "Trigger", "Prestige" },
+                Prefer = new[] { "Reset", "Do", "Perform" },
+                TypeHints = new[] { layer, "Controller", "Prestige" },
             };
-            Call(layer, ov, search, $"{layer} reset triggered.");
+            Call(layer, Pick(ov, builtIn), search, $"{layer} reset triggered.");
         }
 
         private void UnlockAchievements()
@@ -361,6 +342,9 @@ namespace RevolutionIdleHelper
                 Prefer = new[] { "Unlock", "All", "Debug" },
                 TypeHints = new[] { "Achievement" },
             };
+            if (string.IsNullOrEmpty(_ovAchievements.Value) && GameBridge.FindMethod("", search, out _) == null)
+                // GameData.UnlockAchievement(int id) exists, but the list of achievement ids isn't in the first dump.
+                throw new NotSupportedException("Unlock All Achievements" + NeedsFullDump);
             Call("UnlockAchievements", _ovAchievements.Value, search, "All achievements unlocked.");
         }
 
@@ -368,7 +352,8 @@ namespace RevolutionIdleHelper
 
         private void Multiply(string label, string ov, string keyword, string[] exactNames, double factor)
         {
-            var result = GameBridge.MultiplyResource(ov, keyword, exactNames, ResourceTypeHints, factor);
+            var builtIn = label == "Score" ? GameScore : label == "Stardust" ? GameStardust : label == "IP" ? GameIP : label == "EP" ? GameEP : "";
+            var result = ModifyKnown(ov, builtIn, keyword, exactNames, GameBridge.Op.Multiply, factor);
             if (result == null)
                 throw new MissingFieldException($"{label}: no matching value found (is a save loaded?). Use 'Dump game members' and set Override_{label}.");
             _status = $"{label} x{FormatFactor(factor)}.";
@@ -385,6 +370,9 @@ namespace RevolutionIdleHelper
                 Prefer = new[] { "All", "Buy", "Max" },
                 TypeHints = new[] { "Animal" },
             };
+            if (string.IsNullOrEmpty(_ovAnimals.Value) && GameBridge.FindMethod("", search, out _) == null)
+                // EternityData.BuyAnimal(int[] ids) exists, but it needs the animal ids.
+                throw new NotSupportedException("Buy All Animals" + NeedsFullDump);
             Call("BuyAllAnimals", _ovAnimals.Value, search, "Bought all animals.");
         }
     }

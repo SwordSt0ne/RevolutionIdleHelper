@@ -443,8 +443,7 @@ namespace RevolutionIdleHelper
         private float DrawLeftColumn(float x, float y, float w)
         {
             y = Header(x, y, w, "Souls");
-            if (Button(Cell(x, y, w, 2, 0), $"Add {FormatSouls(_soulsAmount.Value)} Souls", Tone.Green)) _pending.Enqueue(AddSouls);
-            if (Button(Cell(x, y, w, 2, 1), "Reset Souls Flag")) _pending.Enqueue(ResetSoulsFlag);
+            if (Button(new Rect(x, y, w, RowH), $"Add {FormatSouls(_soulsAmount.Value)} Souls", Tone.Green)) _pending.Enqueue(AddSouls);
             y += RowH + Pad;
 
             y = Header(x, y, w, "Resources");
