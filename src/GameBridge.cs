@@ -732,6 +732,118 @@ namespace RevolutionIdleHelper
             return arg != null && t.IsInstanceOfType(arg) && !(t.IsValueType && arg.Equals(Activator.CreateInstance(t))) ? arg : null;
         }
 
+        // ------------------------------------------------------------------ generic object access (works on IL2CPP interop objects)
+
+        /// <summary>A game type by short name (e.g. "GameData"), or null.</summary>
+        public static Type TypeByName(string name) => FindType(name);
+
+        /// <summary>The live object of a game type by short name; throws with a clear message if there is none.</summary>
+        public static object Live(string typeName)
+        {
+            var t = FindType(typeName) ?? throw new MissingMemberException($"Game type {typeName} not found (game updated?).");
+            return FindInstance(t) ?? throw new InvalidOperationException($"No live {typeName} found (is a save loaded?).");
+        }
+
+        /// <summary>Reads a field/property (instance, or static when target is a Type). Case-insensitive.</summary>
+        public static object Get(object target, string name)
+        {
+            var type = target as Type ?? target.GetType();
+            var inst = target is Type ? null : target;
+            const BindingFlags f = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.FlattenHierarchy | BindingFlags.IgnoreCase;
+            var p = type.GetProperty(name, f);
+            if (p != null && p.GetIndexParameters().Length == 0) return p.GetValue(inst, null);
+            var fi = type.GetField(name, f);
+            if (fi != null) return fi.GetValue(inst);
+            throw new MissingMemberException($"{type.Name} has no member {name}.");
+        }
+
+        public static void Set(object target, string name, object value)
+        {
+            var type = target.GetType();
+            const BindingFlags f = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.IgnoreCase;
+            var p = type.GetProperty(name, f);
+            if (p != null && p.CanWrite) { p.SetValue(target, value, null); return; }
+            var fi = type.GetField(name, f) ?? throw new MissingMemberException($"{type.Name} has no writable member {name}.");
+            fi.SetValue(target, value);
+        }
+
+        /// <summary>Calls a method by name (instance, or static when target is a Type), picking the overload that fits the arguments.</summary>
+        public static object Call(object target, string name, params object[] args)
+        {
+            var type = target as Type ?? target.GetType();
+            var inst = target is Type ? null : target;
+            const BindingFlags f = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.FlattenHierarchy;
+            var m = type.GetMethods(f).FirstOrDefault(x =>
+            {
+                if (x.Name != name || x.ContainsGenericParameters) return false;
+                var ps = x.GetParameters();
+                if (ps.Length != args.Length) return false;
+                for (int i = 0; i < ps.Length; i++)
+                {
+                    if (args[i] == null) { if (ps[i].ParameterType.IsValueType) return false; continue; }
+                    if (!ps[i].ParameterType.IsInstanceOfType(args[i])) return false;
+                }
+                return true;
+            }) ?? throw new MissingMethodException($"{type.Name}.{name} with {args.Length} argument(s) not found.");
+            return m.Invoke(inst, args);
+        }
+
+        /// <summary>Items of a game collection (IL2CPP List/Dictionary/array, or a normal .NET one).</summary>
+        public static List<object> Items(object coll)
+        {
+            var list = new List<object>();
+            if (coll == null) return list;
+            var t = coll.GetType();
+
+            // Indexable lists and arrays: Count/Length + indexer.
+            var countProp = t.GetProperty("Count") ?? t.GetProperty("Length");
+            var indexer = t.GetProperties().FirstOrDefault(p => p.GetIndexParameters().Length == 1 && p.GetIndexParameters()[0].ParameterType == typeof(int));
+            bool isDictionary = t.GetProperty("Keys") != null; // a Dictionary<int,...> indexer takes keys, not positions
+            if (countProp != null && indexer != null && !isDictionary)
+            {
+                int n = Convert.ToInt32(countProp.GetValue(coll, null));
+                for (int i = 0; i < n; i++) list.Add(indexer.GetValue(coll, new object[] { i }));
+                return list;
+            }
+
+            // Anything enumerable: GetEnumerator / MoveNext / Current (IL2CPP collections don't implement .NET IEnumerable).
+            var getEnum = t.GetMethod("GetEnumerator", Type.EmptyTypes);
+            if (getEnum != null)
+            {
+                var en = getEnum.Invoke(coll, null);
+                var et = en.GetType();
+                var moveNext = et.GetMethod("MoveNext", Type.EmptyTypes);
+                var current = et.GetProperty("Current");
+                while ((bool)moveNext.Invoke(en, null)) list.Add(current.GetValue(en, null));
+                return list;
+            }
+            if (coll is System.Collections.IEnumerable e)
+                foreach (var o in e) list.Add(o);
+            return list;
+        }
+
+        /// <summary>An int from a game value (plain int, enum, boxed IL2CPP Int32, ObscuredInt...); null if it isn't one.</summary>
+        public static int? ToInt(object o)
+        {
+            if (o == null) return null;
+            if (o is int i) return i;
+            if (o is Enum) return Convert.ToInt32(o);
+            if (o is long || o is short || o is byte || o is uint) return Convert.ToInt32(o);
+            try { var conv = NumericConversions(o.GetType()); if (conv != null && conv.Item3 == typeof(int)) return (int)conv.Item1.Invoke(null, new[] { o }); } catch { }
+            try { var v = Get(o, "m_value"); if (v is int mv) return mv; } catch { }
+            return null;
+        }
+
+        /// <summary>A double from a game number (BigDouble via its text form, wrappers via conversion); null if unknown.</summary>
+        public static double? ToDouble(object o)
+        {
+            if (o == null) return null;
+            if (o is double d) return d;
+            if (o is float || o is int || o is long) return Convert.ToDouble(o);
+            if (double.TryParse(ToText(o), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var x)) return x;
+            return null;
+        }
+
         // ------------------------------------------------------------------ availability checks
 
         /// <summary>

@@ -310,15 +310,13 @@ namespace RevolutionIdleHelper
             LoggerInstance.Msg("Souls added: " + result);
         }
 
-        private const string NeedsFullDump =
-            " isn't wired up yet for this game version: it needs game objects the mod can't safely make up. " +
-            "Click 'Dump game members' (it now lists the key classes in full) and send the new file.";
-
         private void RunReset(string layer, string ov)
         {
             if (layer == "Unity" && string.IsNullOrEmpty(ov))
-                // The real Unity prestige is UnityController.Unite(UnityZodiac zodiac): it needs the zodiac you pick.
-                throw new NotSupportedException("Reach Unity" + NeedsFullDump);
+            {
+                ReachUnity(); // UnityController.Unite(zodiac) with one of the zodiacs the game offers
+                return;
+            }
 
             var builtIn = layer == "Infinity" ? GameInfinity : layer == "Eternity" ? GameEternity : "";
             var search = new GameBridge.Search
@@ -342,9 +340,11 @@ namespace RevolutionIdleHelper
                 Prefer = new[] { "Unlock", "All", "Debug" },
                 TypeHints = new[] { "Achievement" },
             };
-            if (string.IsNullOrEmpty(_ovAchievements.Value) && GameBridge.FindMethod("", search, out _) == null)
-                // GameData.UnlockAchievement(int id) exists, but the list of achievement ids isn't in the first dump.
-                throw new NotSupportedException("Unlock All Achievements" + NeedsFullDump);
+            if (string.IsNullOrEmpty(_ovAchievements.Value))
+            {
+                UnlockAllAchievements(); // GameData.UnlockAchievement(id) for every id in Const.ACH_RANGES
+                return;
+            }
             Call("UnlockAchievements", _ovAchievements.Value, search, "All achievements unlocked.");
         }
 
@@ -370,9 +370,11 @@ namespace RevolutionIdleHelper
                 Prefer = new[] { "All", "Buy", "Max" },
                 TypeHints = new[] { "Animal" },
             };
-            if (string.IsNullOrEmpty(_ovAnimals.Value) && GameBridge.FindMethod("", search, out _) == null)
-                // EternityData.BuyAnimal(int[] ids) exists, but it needs the animal ids.
-                throw new NotSupportedException("Buy All Animals" + NeedsFullDump);
+            if (string.IsNullOrEmpty(_ovAnimals.Value))
+            {
+                BuyAllAnimalsInGame(); // the game's own buy button for each animal
+                return;
+            }
             Call("BuyAllAnimals", _ovAnimals.Value, search, "Bought all animals.");
         }
     }

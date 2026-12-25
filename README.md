@@ -11,9 +11,9 @@ A MelonLoader mod for Revolution Idle (Steam) that adds an in-game panel of help
 | Add 500M Souls | Adds to your souls (`InventoryData.soul`). The amount is set by `SoulsAmount`. Souls are a 32-bit number in this game, so they cap at about 2.1 billion. The release build has no debug souls function, so the mod changes the value directly |
 | Reach Infinity | Calls the game's `InfinityController.ResetInfinity()` |
 | Reach Eternity | Calls the game's `EternityController.ResetEternity()` |
-| Reach Unity | **Not available yet.** The game's Unity prestige needs the zodiac you choose, so it's waiting on a fuller member dump |
-| Unlock All Achievements | **Not available yet.** This waits on the list of achievement IDs from a fuller member dump |
-| Buy All Animals | **Not available yet.** This waits on the list of animal IDs from a fuller member dump |
+| Reach Unity | Calls the game's `UnityController.Unite(zodiac)`. If the zodiac-choice window is open, it uses the zodiac you selected there. Otherwise it picks the rarest zodiac the game is offering |
+| Unlock All Achievements | Calls the game's `GameData.UnlockAchievement(id)` for every ID in `Const.ACH_RANGES`. Before unlocking anything, it checks that the total matches `ACH_COUNT`. Rewards and Steam achievements trigger as normal, and Steam achievements can't be locked again |
+| Buy All Animals | Open **Eternity > Animals** first. The mod selects each animal and presses the game's own Buy button, repeating until nothing else can be bought. AP cost, unlock order and the owned-animal limit all apply |
 | x1,000 Score | Multiplies your current Score by 1,000 |
 | x10 Stardust | Multiplies your current Stardust by 10 |
 | x10 IP | Multiplies your current Infinity Points by 10 |
